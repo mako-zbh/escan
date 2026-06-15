@@ -18,9 +18,27 @@ import type {
 
 const API_BASE = '/api';
 
+/** 读取本地存储的管理员 token（配置页鉴权用，无则依赖 localhost 放行） */
+function getAdminToken(): string | null {
+  try {
+    return localStorage.getItem('escan_admin_token');
+  } catch {
+    return null;
+  }
+}
+
+/** 构建请求头，按需注入 X-Admin-Token */
+function buildHeaders(extra?: HeadersInit): HeadersInit {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = getAdminToken();
+  if (token) headers['X-Admin-Token'] = token;
+  if (extra) Object.assign(headers, extra as Record<string, string>);
+  return headers;
+}
+
 async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(),
     ...init,
   });
   if (!res.ok) {

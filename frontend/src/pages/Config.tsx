@@ -13,6 +13,10 @@ export default function Config() {
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [changedLines, setChangedLines] = useState<number>(0);
+  const [redacted, setRedacted] = useState<boolean>(false);
+  const [adminToken, setAdminToken] = useState<string>(
+    () => { try { return localStorage.getItem('escan_admin_token') || ''; } catch { return ''; } }
+  );
 
   const load = useCallback(async (src: ConfigSource) => {
     setLoading(true);
@@ -20,6 +24,7 @@ export default function Config() {
       const d = await getConfig(src);
       setContent(d.content);
       setFilePath(d.path);
+      setRedacted(!!d.redacted);
       setDirty(false);
       setChangedLines(0);
     } catch (e) {
@@ -29,6 +34,15 @@ export default function Config() {
   }, [showToast]);
 
   useEffect(() => { load(source); }, [source, load]);
+
+  const saveAdminToken = () => {
+    try {
+      if (adminToken) localStorage.setItem('escan_admin_token', adminToken);
+      else localStorage.removeItem('escan_admin_token');
+    } catch { /* localStorage 不可用 */ }
+    showToast(adminToken ? '管理员 token 已保存，重新加载配置' : '已清除 token，重新加载配置', 'success');
+    load(source);
+  };
 
   const handleChange = (val: string) => {
     const oldLines = content.split('\n').filter(l => l.trim() && !l.startsWith('#'));
@@ -105,6 +119,35 @@ export default function Config() {
         >
           .env.local（覆盖）
         </button>
+      </div>
+
+      {/* 管理员鉴权（脱敏提示 + token 输入） */}
+      <div style={{ marginBottom: 12, padding: '8px 12px', background: 'var(--bg-card)', borderRadius: 6, fontSize: 12 }}>
+        {redacted ? (
+          <div style={{ marginBottom: 8, color: 'var(--warning, #d97706)' }}>
+            ⚠ 配置已脱敏显示（密钥替换为 &lt;redacted&gt;）。填写管理员 token 可查看明文并进行远程修改；
+            未配置 token 时仅允许本机（localhost）访问。
+          </div>
+        ) : (
+          <div style={{ marginBottom: 8, color: 'var(--success, #16a34a)' }}>
+            ✓ 管理员已鉴权，显示明文配置。
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input
+            type="password"
+            value={adminToken}
+            onChange={(e) => setAdminToken(e.target.value)}
+            placeholder="ADMIN_TOKEN（对应后端 ADMIN_TOKEN 环境变量）"
+            style={{ flex: 1, padding: '4px 8px', fontSize: 12 }}
+          />
+          <button
+            onClick={saveAdminToken}
+            style={{ padding: '4px 12px', fontSize: 12, cursor: 'pointer' }}
+          >
+            保存并重载
+          </button>
+        </div>
       </div>
 
       {loading ? (

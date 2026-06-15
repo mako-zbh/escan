@@ -17,8 +17,6 @@ anyio==4.13.0
     #   watchfiles
 attrs==26.1.0
     # via aiohttp
-blinker==1.9.0
-    # via flask
 cachetools==7.1.4
     # via escan (pyproject.toml)
 certifi==2026.4.22
@@ -26,16 +24,8 @@ certifi==2026.4.22
 charset-normalizer==3.4.7
     # via requests
 click==8.4.1
-    # via
-    #   flask
-    #   uvicorn
+    # via uvicorn
 fastapi==0.136.3
-    # via escan (pyproject.toml)
-flask==3.1.3
-    # via
-    #   escan (pyproject.toml)
-    #   flask-cors
-flask-cors==6.0.2
     # via escan (pyproject.toml)
 frozenlist==1.8.0
     # via
@@ -50,15 +40,6 @@ idna==3.13
     #   anyio
     #   requests
     #   yarl
-itsdangerous==2.2.0
-    # via flask
-jinja2==3.1.6
-    # via flask
-markupsafe==3.0.3
-    # via
-    #   flask
-    #   jinja2
-    #   werkzeug
 multidict==6.7.1
     # via
     #   aiohttp
@@ -113,9 +94,5 @@ watchfiles==1.2.0
     # via uvicorn
 websockets==16.0
     # via uvicorn
-werkzeug==3.1.8
-    # via
-    #   flask
-    #   flask-cors
 yarl==1.24.2
     # via aiohttp

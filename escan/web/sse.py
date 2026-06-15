@@ -17,12 +17,39 @@ class SSEManager:
     """管理每个 task_id 的 SSE 消息队列，支持 publish/subscribe 模型。
 
     同时提供 async publish() 和线程安全 publish_sync() 两种发布方式。
+    队列满时丢弃最旧消息（drop-oldest）而非静默丢弃新消息，并累计丢弃计数。
     """
 
     def __init__(self):
         self._queues: dict[str, list[asyncio.Queue]] = defaultdict(list)
         self._lock = asyncio.Lock()
         self._sync_lock = threading.Lock()  # 线程安全锁
+        self._dropped: dict[str, int] = defaultdict(int)  # task_id → 累计丢弃数
+
+    def _put_dropping_oldest(self, task_id: str, q: asyncio.Queue, payload: dict) -> None:
+        """入队；满时丢弃最旧消息并累计计数，保证新消息不丢。"""
+        try:
+            q.put_nowait(payload)
+        except asyncio.QueueFull:
+            try:
+                q.get_nowait()  # 丢弃最旧
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                q.put_nowait(payload)
+            except asyncio.QueueFull:
+                pass  # 极端情况（并发）仍放弃
+            self._dropped[task_id] += 1
+            # 每 100 次丢弃告警一次，避免刷屏
+            if self._dropped[task_id] % 100 == 0:
+                logger.warning(
+                    "SSE 队列 %s 已丢弃 %d 条旧消息（订阅端消费过慢）",
+                    task_id, self._dropped[task_id],
+                )
+
+    def dropped_count(self, task_id: str) -> int:
+        """返回某任务的累计丢弃消息数（供诊断用）。"""
+        return self._dropped.get(task_id, 0)
 
     async def subscribe(self, task_id: str) -> asyncio.Queue:
         """订阅一个任务的 SSE 事件流，返回专用队列。"""
@@ -45,10 +72,7 @@ class SSEManager:
         async with self._lock:
             queues = list(self._queues.get(task_id, []))
         for q in queues:
-            try:
-                q.put_nowait(payload)
-            except asyncio.QueueFull:
-                pass
+            self._put_dropping_oldest(task_id, q, payload)
 
     def publish_sync(self, task_id: str, event: str, data: dict) -> None:
         """线程安全的同步发布 — 后台线程直接调用，无需事件循环。"""
@@ -56,10 +80,7 @@ class SSEManager:
         with self._sync_lock:
             queues = list(self._queues.get(task_id, []))
         for q in queues:
-            try:
-                q.put_nowait(payload)
-            except asyncio.QueueFull:
-                pass
+            self._put_dropping_oldest(task_id, q, payload)
 
     def close_task_sync(self, task_id: str) -> None:
         """线程安全的关闭任务 — 后台线程直接调用。"""
@@ -111,27 +132,35 @@ async def sse_progress_generator(task_id: str):
 async def sse_log_generator(task_id: str):
     """SSE 异步生成器 — 扫描日志流。
 
-    连接时先推送最近的 100 条历史日志（从 DB 读取），
-    然后订阅实时事件流。
+    无竞态实现：先订阅实时队列，再读 DB 历史，用历史最大 id 作为水位线
+    去重队列中重叠的消息，确保回放窗口期内的日志既不丢也不重复。
     """
-    # 1) 回放历史日志（chronological order）
+    from datetime import datetime as _dt
+
+    # 1) 先订阅实时队列（订阅之后产生的消息都会进队列）
+    queue = await sse_manager.subscribe(f"{task_id}:logs")
+
+    # 2) 读 DB 历史日志（最新 100 条），记录最大 id 作为去重水位线
     from ..database.connection import get_cursor as _gc
     from ..database.dao import get_scan_logs as _get_logs
-    from datetime import datetime as _dt
+    history: list[dict] = []
+    high_watermark = 0
     with _gc() as cur:
         if cur is not None:
-            for log in reversed(_get_logs(cur, task_id, limit=100, offset=0)):
-                # datetime → ISO string（JSON 可序列化）
-                for _k, _v in log.items():
-                    if isinstance(_v, _dt):
-                        log[_k] = _v.isoformat()
-                yield f"event: log\ndata: {json.dumps(log, ensure_ascii=False)}\n\n"
+            history = _get_logs(cur, task_id, limit=100, offset=0)
+    if history:
+        high_watermark = max((log.get("id") or 0) for log in history)
 
-    # 2) 订阅实时流
-    queue = await sse_manager.subscribe(f"{task_id}:logs")
+    # 3) 按时间正序回放历史（DB 是 DESC，需反转）
+    yield f"event: connected\ndata: {json.dumps({'task_id': task_id})}\n\n"
+    for log in reversed(history):
+        for _k, _v in log.items():
+            if isinstance(_v, _dt):
+                log[_k] = _v.isoformat()
+        yield f"event: log\ndata: {json.dumps(log, ensure_ascii=False)}\n\n"
+
+    # 4) 消费实时队列：跳过 id <= 水位线的（回放窗口期重叠的消息）
     try:
-        yield f"event: connected\ndata: {json.dumps({'task_id': task_id})}\n\n"
-
         while True:
             try:
                 msg = await asyncio.wait_for(queue.get(), timeout=15.0)
@@ -143,7 +172,13 @@ async def sse_log_generator(task_id: str):
                 yield f"event: done\ndata: {json.dumps(msg['data'])}\n\n"
                 break
 
-            yield f"event: {msg['event']}\ndata: {json.dumps(msg['data'], ensure_ascii=False)}\n\n"
+            # 去重：DB 日志事件带 id，小于等于水位线的已在历史回放过
+            data = msg.get("data", {})
+            msg_id = data.get("id")
+            if isinstance(msg_id, int) and msg_id <= high_watermark:
+                continue
+
+            yield f"event: {msg['event']}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
     except asyncio.CancelledError:
         pass
     finally:

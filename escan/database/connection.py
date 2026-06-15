@@ -1,8 +1,11 @@
 """数据库连接池 — psycopg2 ThreadedConnectionPool，线程安全。
 
-未配置 DB_PASSWORD 时所有函数返回 None，系统照常运行。
+未配置 DB_HOST 时所有函数返回 None，系统照常运行。
+连接失败时不会永久放弃 —— 下次调用会按退避间隔重试，
+避免 DB 启动晚于应用进程时整进程生命周期内写入静默丢失。
 """
 
+import time
 from contextlib import contextmanager
 
 import psycopg2
@@ -14,7 +17,10 @@ from ..logging_config import get_logger
 logger = get_logger("database")
 
 _pool: ThreadedConnectionPool | None = None
-_checked = False
+# 三态：None=未尝试过；True=已配置但建池失败（带退避）；"ok"=建池成功
+_pool_state: str | None = None
+_last_fail_ts: float = 0.0
+_RETRY_INTERVAL = 10.0  # 建池失败后，至少间隔 N 秒才重试
 
 
 def _is_configured() -> bool:
@@ -22,29 +28,44 @@ def _is_configured() -> bool:
 
 
 def _ensure_pool() -> ThreadedConnectionPool | None:
-    """懒初始化连接池，DB 未配置时返回 None。"""
-    global _pool, _checked
+    """懒初始化连接池，DB 未配置时返回 None。
 
-    if _checked:
+    建池失败不会永久放弃：记录失败时间，下次调用若已过 _RETRY_INTERVAL
+    则重试，使 DB 恢复后能自愈。
+    """
+    global _pool, _pool_state, _last_fail_ts
+
+    if _pool_state == "ok":
         return _pool
 
-    _checked = True
+    # 未配置 DB：永久跳过（不重试，避免刷日志）
     if not _is_configured():
-        logger.debug("数据库未配置（DB_PASSWORD 为空），跳过")
+        _pool_state = "skipped"
         return None
+    if _pool_state == "skipped":
+        return None
+
+    # 建池失败过：退避窗口内直接返回 None，不重试
+    if _pool_state == "failed":
+        if time.monotonic() - _last_fail_ts < _RETRY_INTERVAL:
+            return None
+        logger.info("重试数据库连接...")
 
     try:
         kwargs = dict(
-            minconn=1, maxconn=5,
+            minconn=2, maxconn=20,
             host=DB_HOST, port=DB_PORT,
             dbname=DB_NAME, user=DB_USER,
         )
         if DB_PASSWORD:
             kwargs["password"] = DB_PASSWORD
         _pool = ThreadedConnectionPool(**kwargs)
+        _pool_state = "ok"
         logger.info("数据库连接池已就绪: %s:%s/%s", DB_HOST, DB_PORT, DB_NAME)
     except Exception as e:
-        logger.warning("数据库连接失败: %s，功能可用但数据不入库", e)
+        _pool_state = "failed"
+        _last_fail_ts = time.monotonic()
+        logger.warning("数据库连接失败: %s，%ds 后重试", e, int(_RETRY_INTERVAL))
         return None
 
     return _pool
@@ -68,8 +89,8 @@ def put_connection(conn):
     if pool is not None and conn is not None:
         try:
             pool.putconn(conn)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("归还连接到池失败（可能已归还）: %s", e, exc_info=True)
 
 
 @contextmanager
@@ -100,4 +121,10 @@ def get_cursor(autocommit: bool = False):
             conn.rollback()
         raise
     finally:
+        # 复位 autocommit：归还的连接状态必须干净，否则下一个调用者
+        # 拿到 autocommit=True 的连接时，rollback() 会失效、事务边界被破坏
+        try:
+            conn.autocommit = False
+        except Exception:
+            pass
         put_connection(conn)

@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path as FsPath
 
-from fastapi import APIRouter, HTTPException, Query, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Query, BackgroundTasks, Header, Request
 from fastapi.responses import Response, StreamingResponse
 
 from ..config import POC_DIR
@@ -455,9 +455,12 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
     try:
         # 写入启动日志（DB + SSE）
         from ..database.dao import insert_scan_log as _insert_log
-        with _get_cursor() as cur:
-            if cur is not None:
-                _insert_log(cur, task_id, None, "INFO", "扫描已启动")
+        try:
+            with _get_cursor() as cur:
+                if cur is not None:
+                    _insert_log(cur, task_id, None, "INFO", "扫描已启动")
+        except Exception:
+            pass
         _publish_log(None, None, "INFO", "扫描已启动", None)
 
         if scan_type == "categorized-incremental":
@@ -958,9 +961,84 @@ _CONFIG_FILES = {
     "local": FsPath(__file__).resolve().parent.parent.parent / ".env.local",
 }
 
+# 视为敏感的键名（值需脱敏）。匹配时忽略大小写 + 部分匹配。
+_SENSITIVE_KEYWORDS = ("KEY", "SECRET", "PASSWORD", "PASSWD", "TOKEN", "COOKIE", "CREDENTIAL")
+
+
+def _is_sensitive_key(key: str) -> bool:
+    k = key.upper()
+    return any(w in k for w in _SENSITIVE_KEYWORDS)
+
+
+def _redact_config_content(content: str) -> str:
+    """脱敏配置内容：保留键名和注释，敏感值替换为占位符。
+
+    保留结构（键名、注释、非敏感值、空值键）便于在配置页判断「哪些已配置」，
+    敏感值统一替换为 <redacted>，避免通过 API 泄露密钥。
+    空值键（KEY= 或 KEY=""）不脱敏，以免误导用户以为有值。
+    """
+    redacted_lines = []
+    for line in content.splitlines():
+        stripped = line.strip()
+        # 保留空行、注释、非键值行
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            redacted_lines.append(line)
+            continue
+        key, sep, value = line.partition("=")
+        # 空值键不脱敏（KEY= / KEY="" / KEY='' 均视为无值）
+        raw_val = value.strip().strip("\"'")
+        if _is_sensitive_key(key.strip()) and raw_val:
+            redacted_lines.append(f"{key}=<redacted>")
+        else:
+            redacted_lines.append(line)
+    return "\n".join(redacted_lines)
+
+
+def _check_admin_access(request: Request, x_admin_token: str | None) -> None:
+    """校验配置写操作权限。
+
+    鉴权策略（满足任一即放行）：
+    1. 请求头 X-Admin-Token 与环境变量 ADMIN_TOKEN 匹配（生产部署推荐）
+    2. 未配置 ADMIN_TOKEN 且请求来自 localhost（本地开发友好）
+
+    否则抛 403。
+    """
+    admin_token = os.environ.get("ADMIN_TOKEN", "").strip()
+    client_host = getattr(request.client, "host", "") if request.client else ""
+
+    # 策略1：token 匹配（使用恒定时间比较防时序攻击）
+    if admin_token and x_admin_token:
+        import hmac
+        if hmac.compare_digest(admin_token, x_admin_token):
+            return
+        raise HTTPException(status_code=403, detail="管理员 token 无效")
+
+    # 策略2：未配置 token + localhost 放行
+    if not admin_token and client_host in ("127.0.0.1", "::1", "localhost"):
+        return
+
+    # 未配置 token 且非 localhost：拒绝远程写
+    if not admin_token:
+        raise HTTPException(
+            status_code=403,
+            detail="远程访问被拒：请设置 ADMIN_TOKEN 环境变量并通过 X-Admin-Token 请求头鉴权",
+        )
+
+    # 配置了 token 但请求未带 token
+    raise HTTPException(status_code=403, detail="缺少 X-Admin-Token 请求头")
+
 
 @router.get("/config", tags=["Config"])
-async def get_config(source: str = Query(default="env", description="env | local")):
+async def get_config(
+    source: str = Query(default="env", description="env | local"),
+    request: Request = None,
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+):
+    """读取配置文件内容。
+
+    默认返回脱敏内容（敏感值替换为 <redacted>）。
+    传 X-Admin-Token 且匹配 ADMIN_TOKEN 时返回明文。
+    """
     try:
         config_file = _CONFIG_FILES.get(source)
         if not config_file:
@@ -970,7 +1048,14 @@ async def get_config(source: str = Query(default="env", description="env | local
                 content = f.read()
         else:
             content = ""
-        return {"path": str(config_file), "content": content, "source": source}
+
+        # 判断是否返回明文：仅在 token 匹配时
+        admin_token = os.environ.get("ADMIN_TOKEN", "").strip()
+        reveal = bool(admin_token and x_admin_token and admin_token == x_admin_token)
+        if not reveal:
+            content = _redact_config_content(content)
+
+        return {"path": str(config_file), "content": content, "source": source, "redacted": not reveal}
     except HTTPException:
         raise
     except Exception as e:
@@ -978,7 +1063,18 @@ async def get_config(source: str = Query(default="env", description="env | local
 
 
 @router.put("/config", tags=["Config"])
-async def update_config(body: ConfigUpdateRequest, source: str = Query(default="env", description="env | local")):
+async def update_config(
+    body: ConfigUpdateRequest,
+    source: str = Query(default="env", description="env | local"),
+    request: Request = None,
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+):
+    """更新配置文件（需鉴权）。
+
+    鉴权：X-Admin-Token 匹配 ADMIN_TOKEN；或未配置 token 时仅允许 localhost。
+    """
+    _check_admin_access(request, x_admin_token)
+
     content = body.content
     if not isinstance(content, str):
         raise HTTPException(status_code=400, detail="content 必须是字符串")
