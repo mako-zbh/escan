@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -17,41 +18,59 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 # 跟踪文件修改时间以实现自动重载
 _env_file_mtimes: dict[str, float] = {}
 
+# stat 缓存：避免热路径每次 config.get() 都 stat 文件
+_RELOAD_CHECK_INTERVAL = 3.0  # 秒
+_last_check_ts: float = 0.0
+_last_check_result: bool = False
+_check_lock = threading.Lock()
+
 
 def _load_dotenv(overwrite: bool = False) -> None:
     """按优先级加载 .env 和 .env.local 到 os.environ。
+
+    使用 python-dotenv 解析（正确处理引号、转义、`#` 注释、多行值），
+    加载优先级：环境变量 > .env.local > .env。
 
     Args:
         overwrite: True 时覆盖已有环境变量（热重载用），
                    False 时仅补充缺失值（首次加载）。
     """
     global _env_file_mtimes
+    from dotenv import dotenv_values
+
     for name in (".env", ".env.local"):
         env_file = ROOT_DIR / name
         if not env_file.is_file():
             continue
         mtime = env_file.stat().st_mtime
         _env_file_mtimes[name] = mtime
-        with open(env_file, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, value = line.partition("=")
-                key, value = key.strip(), value.strip().strip("\"'")
-                if overwrite:
-                    os.environ[key] = value
-                elif not os.environ.get(key):  # 空字符串视为未设置，允许 .env.local 覆盖
-                    os.environ[key] = value
+        # dotenv_values：只解析不写 os.environ，由我们控制优先级
+        for key, value in dotenv_values(str(env_file)).items():
+            if value is None:  # 值为空的键跳过
+                continue
+            if overwrite:
+                os.environ[key] = value
+            elif not os.environ.get(key):  # 空字符串视为未设置，允许 .env.local 覆盖
+                os.environ[key] = value
 
 
 def _check_reload() -> bool:
     """检查 .env / .env.local 文件是否有修改，有则自动重载。
 
+    带最小间隔缓存（_RELOAD_CHECK_INTERVAL 秒），避免热路径每次调用都 stat。
+
     Returns:
         True 表示发生了重载。
     """
-    global _env_file_mtimes
+    global _env_file_mtimes, _last_check_ts, _last_check_result
+
+    now = time.monotonic()
+    with _check_lock:
+        if now - _last_check_ts < _RELOAD_CHECK_INTERVAL:
+            # 缓存窗口内：上次没重载就还是没重载（即使现在改了文件，也要等窗口过期）
+            return False
+        _last_check_ts = now
+
     for name in (".env", ".env.local"):
         env_file = ROOT_DIR / name
         if not env_file.is_file():
@@ -59,7 +78,12 @@ def _check_reload() -> bool:
         mtime = env_file.stat().st_mtime
         if _env_file_mtimes.get(name) != mtime:
             _load_dotenv(overwrite=True)
+            with _check_lock:
+                _last_check_result = True
             return True
+
+    with _check_lock:
+        _last_check_result = False
     return False
 
 

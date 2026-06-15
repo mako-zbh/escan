@@ -97,6 +97,28 @@ def complete_scan_task(cursor, task_id: str, status: str, counts: dict, error: s
     ))
 
 
+def reap_stale_tasks(cursor) -> int:
+    """启动时清理僵死任务：将所有 status='running' 的任务标记为 'stopped'。
+
+    服务重启会导致后台扫描线程丢失，这些任务会永久卡在 running。
+    本函数在应用启动时调用，把它们修正为 stopped（带 error_message 标注）。
+    返回受影响行数。
+    """
+    if cursor is None:
+        return 0
+    cursor.execute("""
+        UPDATE scan_tasks
+        SET status = 'stopped',
+            error_message = COALESCE(error_message, '') || '服务重启，任务被中断',
+            completed_at = NOW()
+        WHERE status = 'running'
+    """)
+    affected = cursor.rowcount
+    if affected > 0:
+        logger.warning("启动时发现 %d 个僵死 running 任务，已修正为 stopped", affected)
+    return affected
+
+
 # === discovered_assets ===
 
 def get_existing_asset_keys(cursor, hosts: list[str]) -> set[tuple[str, str, int]]:
@@ -144,17 +166,19 @@ def insert_discovered_assets(cursor, task_id: str, template_id: str,
         ON CONFLICT (task_id, template_id, url) DO NOTHING
     """, rows, page_size=200)
 
-    # 同步写入全局 URL 注册表
-    for r in asset_records:
-        url = r["url"]
-        url_hash = md5(url.encode()).hexdigest()[:12]
-        cursor.execute("""
+    # 批量写入全局 URL 注册表（避免 N+1：逐条 execute → 单次 execute_values）
+    registry_rows = [
+        (md5(r["url"].encode()).hexdigest()[:12], r["url"], task_id)
+        for r in asset_records
+    ]
+    if registry_rows:
+        execute_values(cursor, """
             INSERT INTO global_url_registry (url_hash, canonical_url, first_seen_task, template_count, last_seen_at)
-            VALUES (%s, %s, %s, 1, NOW())
+            VALUES %s
             ON CONFLICT (url_hash) DO UPDATE SET
                 template_count = global_url_registry.template_count + 1,
                 last_seen_at = NOW()
-        """, (url_hash, url, task_id))
+        """, registry_rows, page_size=200)
 
     return cursor.rowcount
 
@@ -550,6 +574,21 @@ def delete_scan_logs(cursor, task_id: str) -> int:
     if cursor is None:
         return 0
     cursor.execute("DELETE FROM scan_logs WHERE task_id = %s", (task_id,))
+    return cursor.rowcount
+
+
+def prune_old_scan_logs(cursor, retain_days: int = 30) -> int:
+    """删除超过 retain_days 天的扫描日志，返回删除条数。
+
+    scan_logs 高频写入（每次命中一行），是表膨胀主因。
+    保留近期日志供前端回放，旧日志定期清理。
+    """
+    if cursor is None or retain_days <= 0:
+        return 0
+    cursor.execute(
+        "DELETE FROM scan_logs WHERE created_at < NOW() - (%s || ' days')::interval",
+        (str(retain_days),),
+    )
     return cursor.rowcount
 
 

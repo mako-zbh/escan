@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -13,6 +17,14 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .routes import router
+
+logger = logging.getLogger("web.app")
+
+# 后台数据治理调度间隔（秒），默认 1 小时；可通过环境变量覆盖
+_MAINTENANCE_INTERVAL = int(os.environ.get("MAINTENANCE_INTERVAL", "3600"))
+_SCAN_LOG_RETAIN_DAYS = int(os.environ.get("SCAN_LOG_RETAIN_DAYS", "30"))
+_maintenance_stop: threading.Event | None = None
+_maintenance_thread: threading.Thread | None = None
 
 # 前端构建产物目录（相对于项目根）
 _FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
@@ -45,6 +57,61 @@ def _mount_frontend(app: FastAPI) -> None:
         return FileResponse(str(_FRONTEND_DIST / "index.html"))
 
 
+def _run_startup_tasks() -> None:
+    """启动时执行：DB 迁移 + 清理僵死 running 任务 + 首次数据治理。
+
+    DB 未配置时静默跳过；任何异常仅记录日志，不阻断启动。
+    """
+    try:
+        from ..database.connection import get_cursor
+        from ..database.models import migrate
+        from ..database.dao import reap_stale_tasks
+        from ..database.maintenance import run_maintenance
+
+        # 1) 增量迁移（幂等，已是最新则无操作）
+        with get_cursor() as cur:
+            if cur is not None:
+                migrate(cur)
+                # 2) 清理上次进程崩溃遗留的 running 任务
+                reap_stale_tasks(cur)
+        # 3) 启动时立即执行一次数据治理（清理过期缓存/旧日志/刷新物化视图）
+        run_maintenance(retain_log_days=_SCAN_LOG_RETAIN_DAYS)
+    except Exception as e:
+        logger.warning("启动任务执行失败（不阻断服务）: %s", e)
+
+
+def _maintenance_loop(stop_event: threading.Event) -> None:
+    """后台数据治理循环：每隔 _MAINTENANCE_INTERVAL 秒执行一次。"""
+    from ..database.maintenance import run_maintenance
+    while not stop_event.wait(_MAINTENANCE_INTERVAL):
+        try:
+            run_maintenance(retain_log_days=_SCAN_LOG_RETAIN_DAYS)
+        except Exception as e:
+            logger.warning("后台数据治理异常: %s", e, exc_info=True)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期：启动时迁移 DB + 清理僵死任务 + 启动后台数据治理。"""
+    global _maintenance_stop, _maintenance_thread
+    _run_startup_tasks()
+
+    # 启动后台数据治理线程（daemon，服务退出时自动结束）
+    _maintenance_stop = threading.Event()
+    _maintenance_thread = threading.Thread(
+        target=_maintenance_loop, args=(_maintenance_stop,),
+        name="escan-maintenance", daemon=True,
+    )
+    _maintenance_thread.start()
+    logger.info("后台数据治理已启动（间隔 %ds）", _MAINTENANCE_INTERVAL)
+
+    yield
+
+    # 关闭：通知后台线程退出
+    if _maintenance_stop is not None:
+        _maintenance_stop.set()
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="eScan API",
@@ -52,6 +119,7 @@ def create_app() -> FastAPI:
         version="2.0",
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
+        lifespan=lifespan,
     )
 
     app.add_middleware(

@@ -6,13 +6,15 @@
 from __future__ import annotations
 
 import base64
+import re
 import time
 from dataclasses import dataclass, field
 
 import requests
 
+from .. import config
 from ..config import (
-    FOFA_KEY, FOFA_SIZE, FOFA_API, FOFA_OFFICIAL_API, FOFA_PROXY_COOKIE,
+    FOFA_KEY, FOFA_SIZE, FOFA_OFFICIAL_API,
     PROXY_ENABLED_FOFA,
 )
 from ..logging_config import get_logger
@@ -83,7 +85,8 @@ def _use_official_api() -> bool:
 
 def _build_proxy_headers() -> dict:
     from urllib.parse import urlparse
-    parsed = urlparse(FOFA_API)
+    fofa_api = config.get("FOFA_API")
+    parsed = urlparse(fofa_api)
     origin = f"{parsed.scheme}://{parsed.hostname}"
     return {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -94,7 +97,7 @@ def _build_proxy_headers() -> dict:
         "X-Requested-With": "XMLHttpRequest",
         "Origin": origin,
         "Referer": f"{origin}/app/fofa-vip",
-        "Cookie": FOFA_PROXY_COOKIE,
+        "Cookie": config.get("FOFA_PROXY_COOKIE"),
     }
 
 
@@ -181,23 +184,37 @@ def _query_proxy(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
         "fofa_ts": str(size),
     })
 
-    resp = requests.post(
-        FOFA_API,
-        data=body,
-        headers=_build_proxy_headers(),
-        timeout=180,
-        proxies=get_proxy(PROXY_ENABLED_FOFA),
-    )
-    resp.raise_for_status()
-    result = resp.json()
+    api_url = config.get("FOFA_API")
+    headers = _build_proxy_headers()
+    proxies = get_proxy(PROXY_ENABLED_FOFA)
 
-    if result.get("error"):
-        errmsg = result.get("errmsg", "未知错误")
-        raise RuntimeError(f"FOFA 代理接口错误: {errmsg}")
+    max_rate_limit_retries = 3
+    for rate_attempt in range(max_rate_limit_retries + 1):
+        resp = requests.post(
+            api_url, data=body, headers=headers, timeout=180, proxies=proxies,
+        )
+        resp.raise_for_status()
+        result = resp.json()
 
-    assets = _parse_results(result)
-    logger.info("FOFA 代理查询: %s... → %d 条", query[:60], len(assets))
-    return assets
+        if result.get("error"):
+            errmsg = result.get("errmsg", "未知错误")
+            # 解析 "请等待 N 秒" 并精确等待
+            m = re.search(r'请等待\s*(\d+)\s*秒', errmsg)
+            if m and rate_attempt < max_rate_limit_retries:
+                wait_sec = int(m.group(1))
+                logger.warning(
+                    "FOFA 代理频率限制，等待 %ds 后重试 (第 %d/%d 次)",
+                    wait_sec, rate_attempt + 1, max_rate_limit_retries,
+                )
+                time.sleep(wait_sec)
+                continue
+            raise RuntimeError(f"FOFA 代理接口错误: {errmsg}")
+
+        assets = _parse_results(result)
+        logger.info("FOFA 代理查询: %s... → %d 条", query[:60], len(assets))
+        return assets
+
+    raise RuntimeError("FOFA 代理接口错误: 频率限制重试次数耗尽")
 
 
 @retry(max_retries=2, base_delay=2.0)
@@ -222,7 +239,7 @@ def query_fofa_multiple(queries: list[str], size: int = FOFA_SIZE,
     seen: dict[tuple, FofaAsset] = {}
     for i, query in enumerate(queries):
         if i > 0:
-            time.sleep(1.5)
+            time.sleep(3.0)
         try:
             assets = query_fofa(query, size, label=label)
             logger.info("FOFA 查询: %s... → %d 条", query[:60], len(assets))

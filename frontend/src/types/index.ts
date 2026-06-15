@@ -173,6 +173,7 @@ export interface ConfigData {
   path: string;
   content: string;
   source?: string;
+  redacted?: boolean;
 }
 
 // Proxy Pool

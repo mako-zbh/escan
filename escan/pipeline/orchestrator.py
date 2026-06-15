@@ -42,12 +42,16 @@ def _log_scan_event(task_id: str | None, step: int | None, level: str,
     # 1) 写数据库
     from ..database.connection import get_cursor as _get_cursor
     from ..database.dao import insert_scan_log as _insert_log
-    if cursor is not None:
-        _insert_log(cursor, task_id, step, level, message)
-    else:
-        with _get_cursor() as cur:
-            if cur is not None:
-                _insert_log(cur, task_id, step, level, message)
+    try:
+        if cursor is not None:
+            _insert_log(cursor, task_id, step, level, message)
+        else:
+            with _get_cursor() as cur:
+                if cur is not None:
+                    _insert_log(cur, task_id, step, level, message)
+    except Exception as _log_err:
+        # 任务已被删除 / DB 暂不可用等场景：记录但不中断扫描
+        logger.debug("写扫描日志失败 (task=%s): %s", task_id, _log_err, exc_info=True)
     # 2) 推送 SSE（后台线程安全 — 使用同步 publish）
     try:
         from ..web.sse import sse_manager as _sse
@@ -55,8 +59,8 @@ def _log_scan_event(task_id: str | None, step: int | None, level: str,
             "id": None, "step": step, "level": level,
             "message": message, "created_at": None,
         })
-    except Exception:
-        pass
+    except Exception as _sse_err:
+        logger.debug("SSE 推送失败 (task=%s): %s", task_id, _sse_err, exc_info=True)
 
 
 class StopScanException(Exception):
@@ -396,8 +400,8 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
                 _log_scan_event(task_id, 2, "WARNING",
                                 f"[{name}] 跳过（格式异常）")
                 continue
-        except Exception:
-            pass
+        except Exception as _fmt_err:
+            logger.debug("读取模板首行失败 %s: %s", tpath, _fmt_err, exc_info=True)
 
         result_file = cat_dir / f"{name}_results.txt"
 
@@ -435,10 +439,35 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
         _log_scan_event(task_id, 2, "INFO",
                         f"[{name}] 扫描 {len(assets)} 个目标...")
 
+        # 实时命中计数：每命中即累计，并按节奏推 SSE（前 10 条逐条，之后每 50 条一条）
+        _hit_counter = {"n": 0}
+
+        def _on_nuclei_hit(line: str) -> None:
+            _hit_counter["n"] += 1
+            n = _hit_counter["n"]
+            if n <= 10 or n % 50 == 0:
+                preview = line if len(line) <= 120 else line[:117] + "..."
+                tag = f"[{name}] 命中 #{n}"
+                _log_scan_event(task_id, 2, "INFO", f"{tag}: {preview}")
+
+        def _on_nuclei_log(level: str, message: str) -> None:
+            _log_scan_event(task_id, 2, level.upper(), f"[{name}] {message}")
+
         try:
-            rc = nuclei_scan_fn(tmp_targets, tpath, str(result_file))
+            rc = nuclei_scan_fn(
+                tmp_targets, tpath, str(result_file),
+                on_hit=_on_nuclei_hit,
+                on_log=_on_nuclei_log,
+                stop_event=stop_event,
+            )
+            if rc == 130:
+                # 被用户停止：标记并向上抛出，由 run_categorized 统一收尾
+                raise StopScanException("用户停止扫描")
             if rc != 0:
                 logger.warning("  [%s] nuclei 退出码 %d", name, rc)
+        except StopScanException:
+            # 停止信号必须冒泡到 run_categorized，不能被下面的 Exception 兜底
+            raise
         except FileNotFoundError as e:
             logger.error("  [%s] nuclei 未找到: %s", name, e)
             coverage[name] = {"was_scanned": False, "hits_found": 0}

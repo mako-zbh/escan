@@ -17,7 +17,14 @@ RUN npm run build
 FROM alpine:3.20 AS nuclei-builder
 RUN apk add --no-cache curl unzip
 ARG NUCLEI_VERSION=3.4.1
-RUN curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_amd64.zip" \
+# 支持多架构：amd64 / arm64
+RUN ARCH="$(uname -m)" && \
+    case "$ARCH" in \
+        x86_64)  NUCLEI_ARCH="amd64" ;; \
+        aarch64) NUCLEI_ARCH="arm64" ;; \
+        *) echo "不支持的架构: $ARCH" && exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}.zip" \
     -o /tmp/nuclei.zip && \
     unzip -o /tmp/nuclei.zip -d /tmp/nuclei-extract && \
     find /tmp/nuclei-extract -name "nuclei" -type f -exec cp {} /usr/local/bin/nuclei \; && \
@@ -37,10 +44,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     HOME=/app
 
-# 系统依赖（psycopg2 / numpy / pillow / onnxruntime 所需）
+# 系统运行时依赖（仅 libpq5 — psycopg2-binary 为预编译 wheel，无需 gcc/libpq-dev）
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq-dev \
-    gcc \
+    libpq5 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
