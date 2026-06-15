@@ -874,6 +874,194 @@ def _count_icp_entries(out_dir: Path) -> int:
     return total
 
 
+def _all_steps_done_result(out_dir: Path) -> dict:
+    """所有步骤已完成时的返回结果（基于已有输出文件计数）。"""
+    return {
+        "step1": _count_existing_assets(out_dir),
+        "step2": _count_existing_results(out_dir),
+        "step3": _count_existing_hosts(out_dir),
+        "step4": _count_icp_entries(out_dir),
+    }
+
+
+def _resolve_resume_or_new(
+    scan_type: str,
+    poc_path: str,
+    engine: str,
+    resume_from_dir: Path | None,
+    task_id: str | None,
+    region: str,
+    create_task_if_missing: bool,
+    resume_label: str,
+) -> tuple[Path, dict, str | None, int | None, bool]:
+    """统一处理「恢复模式」与「新建模式」分支。
+
+    被 run_categorized 与 run_categorized_incremental 共用，消除两者在该段的
+    逐字重复。返回 (out_dir, cp, task_id, resume_step, is_resume)；
+    当 resume_step 为 None 表示全部已完成，调用方应直接返回 _all_steps_done_result。
+
+    Args:
+        scan_type: "categorized" 或 "categorized_incremental"（写入 checkpoint）
+        create_task_if_missing: 新建模式下是否创建 scan_task（incremental 不创建）
+        resume_label: 恢复日志文案（如"恢复扫描"/"恢复增量扫描"）
+    """
+    from .checkpoint import (
+        init_checkpoint, load_checkpoint, infer_checkpoint, get_resume_step,
+    )
+    from ..database.connection import get_cursor
+    from ..database.dao import create_scan_task
+
+    if resume_from_dir is not None:
+        # --- 恢复模式 ---
+        out_dir = resume_from_dir
+        cp = load_checkpoint(out_dir) or infer_checkpoint(out_dir, scan_type, engine, poc_path)
+        task_id = cp.get("task_id")
+        region = cp.get("region", region)  # 从断点恢复 region，命令行传入的作为回退
+
+        # 校验 task_id 在数据库中是否仍存在（可能已被前端删除）
+        if task_id:
+            with get_cursor() as cur:
+                if cur is not None:
+                    cur.execute("SELECT 1 FROM scan_tasks WHERE task_id = %s", (task_id,))
+                    if not cur.fetchone():
+                        logger.warning("断点中的 task_id 已不存在 (%s)，创建新任务", task_id)
+                        task_id = create_scan_task(cur, cp["scan_type"], cp.get("engine", engine), str(out_dir))
+                        cp["task_id"] = task_id
+
+        resume_step = get_resume_step(cp)
+        if resume_step is None:
+            logger.info("所有步骤已完成: %s", out_dir)
+            return out_dir, cp, task_id, None, True
+        logger.info("%s (%s): 从 Step %d 继续 → %s", resume_label, engine.upper(), resume_step, out_dir)
+    else:
+        # --- 新建模式 ---
+        out_dir = timestamp_dir(
+            os.path.join(os.path.dirname(POC_DIR), "output", "pipeline")
+        )
+        logger.info("开始%s (%s)，输出目录: %s", resume_label, engine.upper(), out_dir)
+        if task_id:
+            # Web 触发时 task_id 已存在但 output_dir 是占位字符串，更新为真实路径
+            with get_cursor() as cur:
+                if cur is not None:
+                    cur.execute(
+                        "UPDATE scan_tasks SET output_dir = %s WHERE task_id = %s",
+                        (str(out_dir), task_id),
+                    )
+        elif create_task_if_missing:
+            with get_cursor() as cur:
+                task_id = create_scan_task(cur, scan_type, engine, str(out_dir))
+        cp = init_checkpoint(out_dir, scan_type, engine, poc_path, task_id, region=region)
+        resume_step = 1
+
+    is_resume = resume_from_dir is not None
+    return out_dir, cp, task_id, resume_step, is_resume
+
+
+def _run_steps_234(
+    out_dir: Path,
+    poc_path: str,
+    resume_step: int,
+    task_id: str | None,
+    is_resume: bool,
+    cp: dict,
+    stop_event: threading.Event | None,
+    track_task: bool,
+    step2_start_note: str = "",
+) -> tuple[int, int, int]:
+    """统一编排 Step 2（Nuclei）/ Step 3（Host）/ Step 4（ICP）。
+
+    被 run_categorized 与 run_categorized_incremental 共用。
+
+    Args:
+        track_task: True 时向 checkpoint 传真实 task_id 并更新任务进度
+                    （run_categorized）；False 时传 None 且不更新（incremental）。
+                    注意 mark_step_* 的 task_id 参数当前未使用，传 None 无副作用。
+        step2_start_note: Step 2 开始日志的附加说明（如资产数），可选。
+    Returns:
+        (vuln_count, host_count, ip_count)
+    """
+    from .checkpoint import mark_step_started, mark_step_completed
+    # checkpoint 的 task_id 参数：track_task=False 时传 None（与原 incremental 行为一致）
+    ckpt_tid = task_id if track_task else None
+
+    # ==== Step 2: Nuclei 扫描 ====
+    if resume_step <= 2:
+        logger.info("--- Step 2: Nuclei 扫描 ---")
+        mark_step_started(out_dir, ckpt_tid, 2)
+        if track_task:
+            _update_task_step(task_id, 2)
+        start_msg = "开始 Nuclei 漏洞扫描"
+        if step2_start_note:
+            start_msg = f"{start_msg} — {step2_start_note}"
+        _log_scan_event(task_id, 2, "INFO", start_msg)
+        vuln_count = run_categorized_step2(poc_path, out_dir, task_id,
+                                           skip_existing=is_resume,
+                                           stop_event=stop_event)
+        mark_step_completed(out_dir, ckpt_tid, 2)
+        logger.info("Step 2 完成: 共发现 %d 个漏洞", vuln_count)
+        if track_task:
+            _update_task_step(task_id, 2, step2_vulns=vuln_count)
+        _log_scan_event(task_id, 2, "INFO",
+                        f"Nuclei 扫描完成: 共发现 {vuln_count} 个漏洞")
+    else:
+        vuln_count = _count_existing_results(out_dir)
+        logger.info("Step 2 跳过（已完成）: %d 个漏洞", vuln_count)
+        if track_task:
+            _log_scan_event(task_id, None, "INFO",
+                            f"Step 2 跳过（已存在结果）: {vuln_count} 个漏洞")
+
+    # ==== Step 3: Host 提取 ====
+    if resume_step <= 3:
+        logger.info("--- Step 3: Host/IP 提取 ---")
+        mark_step_started(out_dir, ckpt_tid, 3)
+        if track_task:
+            _update_task_step(task_id, 3)
+        _log_scan_event(task_id, 3, "INFO", "开始提取 Host/IP")
+        # step3 的 task_id：incremental 原传 None，此处保持一致
+        step3_tid = task_id if track_task else None
+        host_count = run_categorized_step3(out_dir, step3_tid, skip_existing=is_resume)
+        mark_step_completed(out_dir, ckpt_tid, 3)
+        logger.info("Step 3 完成: 提取 %d 个 host", host_count)
+        if track_task:
+            _update_task_step(task_id, 3, step3_hosts=host_count)
+        _log_scan_event(task_id, 3, "INFO",
+                        f"Host 提取完成: 共 {host_count} 个 host")
+    else:
+        host_count = _count_existing_hosts(out_dir)
+        logger.info("Step 3 跳过（已完成）: %d 个 host", host_count)
+        if track_task:
+            _log_scan_event(task_id, None, "INFO",
+                            f"Step 3 跳过（已存在结果）: {host_count} 个 host")
+
+    # ==== Step 4: ICP 备案查询 ====
+    if resume_step <= 4:
+        logger.info("--- Step 4: ICP 备案查询 ---")
+        processed = set(cp.get("step4_templates", [])) if is_resume else None
+        mark_step_started(out_dir, ckpt_tid, 4)
+        if track_task:
+            _update_task_step(task_id, 4)
+        _log_scan_event(task_id, 4, "INFO", "开始 ICP 备案查询")
+        # step4 两模式均传真实 task_id（与原实现一致）
+        ip_count = run_categorized_step4(out_dir, task_id,
+                                         skip_existing=is_resume,
+                                         processed_templates=processed,
+                                         stop_event=stop_event)
+        mark_step_completed(out_dir, ckpt_tid, 4)
+        logger.info("Step 4 完成: 查询 %d 个 IP", ip_count)
+        if track_task:
+            _update_task_step(task_id, 4, step4_icp=ip_count)
+        _log_scan_event(task_id, 4, "INFO",
+                        f"ICP 备案查询完成: 共查询 {ip_count} 个 IP")
+    else:
+        ip_count = _count_icp_entries(out_dir)
+        logger.info("Step 4 跳过（已完成）: %d 个 IP", ip_count)
+        if track_task:
+            _log_scan_event(task_id, None, "INFO",
+                            f"Step 4 跳过（已存在结果）: {ip_count} 个 IP")
+
+    return vuln_count, host_count, ip_count
+
+
 def run_categorized(
     poc_path: str = POC_DIR, engine: str = SEARCH_ENGINE,
     resume_from_dir: Path | None = None,
@@ -890,62 +1078,17 @@ def run_categorized(
     region: 可选地域筛选，如 "CN" → country="CN"，"北京" → region="北京"
     """
     from ..database.connection import get_cursor
-    from ..database.dao import create_scan_task, complete_scan_task
-    from .checkpoint import (
-        init_checkpoint, load_checkpoint, infer_checkpoint,
-        mark_step_started, mark_step_completed, get_resume_step,
+    from ..database.dao import complete_scan_task
+    from .checkpoint import mark_step_started, mark_step_completed
+
+    out_dir, cp, task_id, resume_step, is_resume = _resolve_resume_or_new(
+        scan_type="categorized", poc_path=poc_path, engine=engine,
+        resume_from_dir=resume_from_dir, task_id=task_id, region=region,
+        create_task_if_missing=True, resume_label="分类扫描",
     )
+    if resume_step is None:
+        return _all_steps_done_result(out_dir)
 
-    if resume_from_dir:
-        # --- 恢复模式 ---
-        out_dir = resume_from_dir
-        cp = load_checkpoint(out_dir) or infer_checkpoint(out_dir, "categorized", engine, poc_path)
-        task_id = cp.get("task_id")
-        region = cp.get("region", region)  # 从断点恢复 region，命令行传入的作为回退
-
-        # 校验 task_id 在数据库中是否仍存在（可能已被前端删除）
-        if task_id:
-            from ..database.connection import get_cursor as _gc
-            from ..database.dao import create_scan_task as _cst
-            with _gc() as cur:
-                if cur is not None:
-                    cur.execute("SELECT 1 FROM scan_tasks WHERE task_id = %s", (task_id,))
-                    if not cur.fetchone():
-                        logger.warning("断点中的 task_id 已不存在 (%s)，创建新任务", task_id)
-                        task_id = _cst(cur, cp["scan_type"], cp.get("engine", engine), str(out_dir))
-                        cp["task_id"] = task_id
-
-        resume_step = get_resume_step(cp)
-        if resume_step is None:
-            logger.info("所有步骤已完成: %s", out_dir)
-            return {
-                "step1": _count_existing_assets(out_dir),
-                "step2": _count_existing_results(out_dir),
-                "step3": _count_existing_hosts(out_dir),
-                "step4": _count_icp_entries(out_dir),
-            }
-        logger.info("恢复扫描 (%s): 从 Step %d 继续 → %s", engine.upper(), resume_step, out_dir)
-    else:
-        # --- 新建模式 ---
-        out_dir = timestamp_dir(
-            os.path.join(os.path.dirname(POC_DIR), "output", "pipeline")
-        )
-        logger.info("开始分类扫描 (%s)，输出目录: %s", engine.upper(), out_dir)
-        if not task_id:
-            with get_cursor() as cur:
-                task_id = create_scan_task(cur, "categorized", engine, str(out_dir))
-        else:
-            # Web 触发时 task_id 已存在但 output_dir 是占位字符串，更新为真实路径
-            with get_cursor() as cur:
-                if cur is not None:
-                    cur.execute(
-                        "UPDATE scan_tasks SET output_dir = %s WHERE task_id = %s",
-                        (str(out_dir), task_id),
-                    )
-        cp = init_checkpoint(out_dir, "categorized", engine, poc_path, task_id, region=region)
-        resume_step = 1
-
-    is_resume = resume_from_dir is not None
     assets_out = str(out_dir / f"{engine}_assets.txt")
 
     total_templates = len([
@@ -988,67 +1131,13 @@ def run_categorized(
     Path(assets_out).parent.mkdir(parents=True, exist_ok=True)
     Path(assets_out).write_text("\n".join(sorted(all_assets)) + "\n", encoding="utf-8")
 
-    # ==== Step 2: Nuclei 扫描 ====
-    if resume_step <= 2:
-        logger.info("--- Step 2: Nuclei 扫描 ---")
-        mark_step_started(out_dir, task_id, 2)
-        _update_task_step(task_id, 2)
-        _log_scan_event(task_id, 2, "INFO",
-                        f"开始 Nuclei 漏洞扫描 — 资产数: {len(all_assets)}")
-        vuln_count = run_categorized_step2(poc_path, out_dir, task_id,
-                                           skip_existing=is_resume,
-                                           stop_event=stop_event)
-        mark_step_completed(out_dir, task_id, 2)
-        logger.info("Step 2 完成: 共发现 %d 个漏洞", vuln_count)
-        _update_task_step(task_id, 2, step2_vulns=vuln_count)
-        _log_scan_event(task_id, 2, "INFO",
-                        f"Nuclei 扫描完成: 共发现 {vuln_count} 个漏洞")
-    else:
-        vuln_count = _count_existing_results(out_dir)
-        logger.info("Step 2 跳过（已完成）: %d 个漏洞", vuln_count)
-        _log_scan_event(task_id, None, "INFO",
-                        f"Step 2 跳过（已存在结果）: {vuln_count} 个漏洞")
-
-    # ==== Step 3: Host 提取 ====
-    if resume_step <= 3:
-        logger.info("--- Step 3: Host/IP 提取 ---")
-        mark_step_started(out_dir, task_id, 3)
-        _update_task_step(task_id, 3)
-        _log_scan_event(task_id, 3, "INFO", "开始提取 Host/IP")
-        host_count = run_categorized_step3(out_dir, task_id,
-                                           skip_existing=is_resume)
-        mark_step_completed(out_dir, task_id, 3)
-        logger.info("Step 3 完成: 提取 %d 个 host", host_count)
-        _update_task_step(task_id, 3, step3_hosts=host_count)
-        _log_scan_event(task_id, 3, "INFO",
-                        f"Host 提取完成: 共 {host_count} 个 host")
-    else:
-        host_count = _count_existing_hosts(out_dir)
-        logger.info("Step 3 跳过（已完成）: %d 个 host", host_count)
-        _log_scan_event(task_id, None, "INFO",
-                        f"Step 3 跳过（已存在结果）: {host_count} 个 host")
-
-    # ==== Step 4: ICP 备案查询 ====
-    if resume_step <= 4:
-        logger.info("--- Step 4: ICP 备案查询 ---")
-        processed = set(cp.get("step4_templates", [])) if is_resume else None
-        mark_step_started(out_dir, task_id, 4)
-        _update_task_step(task_id, 4)
-        _log_scan_event(task_id, 4, "INFO", "开始 ICP 备案查询")
-        ip_count = run_categorized_step4(out_dir, task_id,
-                                         skip_existing=is_resume,
-                                         processed_templates=processed,
-                                         stop_event=stop_event)
-        mark_step_completed(out_dir, task_id, 4)
-        logger.info("Step 4 完成: 查询 %d 个 IP", ip_count)
-        _update_task_step(task_id, 4, step4_icp=ip_count)
-        _log_scan_event(task_id, 4, "INFO",
-                        f"ICP 备案查询完成: 共查询 {ip_count} 个 IP")
-    else:
-        ip_count = _count_icp_entries(out_dir)
-        logger.info("Step 4 跳过（已完成）: %d 个 IP", ip_count)
-        _log_scan_event(task_id, None, "INFO",
-                        f"Step 4 跳过（已存在结果）: {ip_count} 个 IP")
+    # ==== Step 2/3/4: Nuclei / Host / ICP ====
+    vuln_count, host_count, ip_count = _run_steps_234(
+        out_dir=out_dir, poc_path=poc_path, resume_step=resume_step,
+        task_id=task_id, is_resume=is_resume, cp=cp,
+        stop_event=stop_event, track_task=True,
+        step2_start_note=f"资产数: {len(all_assets)}",
+    )
 
     results = {
         "step1": asset_count,
@@ -1081,67 +1170,19 @@ def run_categorized_incremental(
     stop_event: 可选，用于外部停止扫描。
     region: 可选地域筛选，如 "CN" → country="CN"，"北京" → region="北京"
     """
-    from .checkpoint import (
-        init_checkpoint, load_checkpoint, infer_checkpoint,
-        mark_step_started, mark_step_completed, get_resume_step,
+    from .checkpoint import mark_step_started, mark_step_completed
+
+    out_dir, cp, task_id, resume_step, is_resume = _resolve_resume_or_new(
+        scan_type="categorized_incremental", poc_path=poc_path, engine=engine,
+        resume_from_dir=resume_from_dir, task_id=task_id, region=region,
+        create_task_if_missing=False, resume_label="增量分类扫描",
     )
+    if resume_step is None:
+        return _all_steps_done_result(out_dir)
 
-    if resume_from_dir:
-        # --- 恢复模式 ---
-        out_dir = resume_from_dir
-        cp = load_checkpoint(out_dir) or infer_checkpoint(out_dir, "categorized_incremental", engine, poc_path)
-        region = cp.get("region", region)
-        task_id = cp.get("task_id")
-
-        # 校验 task_id 在数据库中是否仍存在
-        if task_id:
-            from ..database.connection import get_cursor as _gc
-            from ..database.dao import create_scan_task as _cst
-            with _gc() as cur:
-                if cur is not None:
-                    cur.execute("SELECT 1 FROM scan_tasks WHERE task_id = %s", (task_id,))
-                    if not cur.fetchone():
-                        logger.warning("断点中的 task_id 已不存在 (%s)，创建新任务", task_id)
-                        task_id = _cst(cur, cp["scan_type"], cp.get("engine", engine), str(out_dir))
-                        cp["task_id"] = task_id
-
-        resume_step = get_resume_step(cp)
-        if resume_step is None:
-            logger.info("所有步骤已完成: %s", out_dir)
-            return {
-                "step1": _count_existing_assets(out_dir),
-                "step2": _count_existing_results(out_dir),
-                "step3": _count_existing_hosts(out_dir),
-                "step4": _count_icp_entries(out_dir),
-            }
-        logger.info("恢复增量扫描 (%s): 从 Step %d 继续 → %s", engine.upper(), resume_step, out_dir)
-    else:
-        # --- 新建模式 ---
-        out_dir = timestamp_dir(
-            os.path.join(os.path.dirname(POC_DIR), "output", "pipeline")
-        )
-        logger.info("开始增量分类扫描 (%s)，输出目录: %s", engine.upper(), out_dir)
-        # Web 触发时 task_id 已存在但 output_dir 是占位字符串，更新为真实路径
-        if task_id:
-            with get_cursor() as cur:
-                if cur is not None:
-                    cur.execute(
-                        "UPDATE scan_tasks SET output_dir = %s WHERE task_id = %s",
-                        (str(out_dir), task_id),
-                    )
-        cp = init_checkpoint(out_dir, "categorized_incremental", engine, poc_path, task_id, region=region)
-        resume_step = 1
-
-    is_resume = resume_from_dir is not None
-
-    # ==== Step 1: 资产收集 ====
+    # ==== Step 1: 资产收集（缓存命中逻辑，incremental 独有） ====
     if resume_step <= 1:
-        logger.info("--- Step 1: 增量资产收集 (%d 个模板) ---",
-                     len(yaml_files) if not os.path.isfile(poc_path) else 1)
-        mark_step_started(out_dir, None, 1)
-        _log_scan_event(task_id, 1, "INFO",
-                        f"开始增量资产收集 — 引擎: {engine.upper()}")
-
+        # 先枚举 yaml_files（避免在日志行引用未定义变量，修复原 NameError）
         if os.path.isfile(poc_path):
             yaml_files = [poc_path]
         else:
@@ -1149,6 +1190,10 @@ def run_categorized_incremental(
                 os.path.join(poc_path, f) for f in os.listdir(poc_path)
                 if f.endswith((".yaml", ".yml"))
             ]
+        logger.info("--- Step 1: 增量资产收集 (%d 个模板) ---", len(yaml_files))
+        mark_step_started(out_dir, None, 1)
+        _log_scan_event(task_id, 1, "INFO",
+                        f"开始增量资产收集 — 引擎: {engine.upper()}")
 
         if is_resume:
             # 恢复：用 step1 标准函数（自带 skip_existing + 缓存命中逻辑）
@@ -1158,7 +1203,7 @@ def run_categorized_incremental(
                                                 stop_event=stop_event,
                                                 size=size)
         else:
-            # 新建：原有缓存内联逻辑
+            # 新建：缓存命中逻辑
             single_query_fn = _resolve_single_query_fn(engine)
             categorized: dict[str, list[str]] = {}
             new_count = 0
@@ -1229,54 +1274,12 @@ def run_categorized_incremental(
     else:
         asset_count = _count_existing_assets(out_dir)
 
-    # ==== Step 2: Nuclei 扫描 ====
-    if resume_step <= 2:
-        logger.info("--- Step 2: Nuclei 扫描 ---")
-        mark_step_started(out_dir, None, 2)
-        _log_scan_event(task_id, 2, "INFO", "开始 Nuclei 漏洞扫描")
-        vuln_count = run_categorized_step2(poc_path, out_dir, task_id,
-                                           skip_existing=is_resume,
-                                           stop_event=stop_event)
-        mark_step_completed(out_dir, None, 2)
-        logger.info("Step 2 完成: 共发现 %d 个漏洞", vuln_count)
-        _log_scan_event(task_id, 2, "INFO",
-                        f"Nuclei 扫描完成: 共发现 {vuln_count} 个漏洞")
-    else:
-        vuln_count = _count_existing_results(out_dir)
-        logger.info("Step 2 跳过（已完成）: %d 个漏洞", vuln_count)
-
-    # ==== Step 3: Host 提取 ====
-    if resume_step <= 3:
-        logger.info("--- Step 3: Host/IP 提取 ---")
-        mark_step_started(out_dir, None, 3)
-        _log_scan_event(task_id, 3, "INFO", "开始提取 Host/IP")
-        host_count = run_categorized_step3(out_dir, task_id=None,
-                                           skip_existing=is_resume)
-        mark_step_completed(out_dir, None, 3)
-        logger.info("Step 3 完成: 提取 %d 个 host", host_count)
-        _log_scan_event(task_id, 3, "INFO",
-                        f"Host 提取完成: 共 {host_count} 个 host")
-    else:
-        host_count = _count_existing_hosts(out_dir)
-        logger.info("Step 3 跳过（已完成）: %d 个 host", host_count)
-
-    # ==== Step 4: ICP 备案查询 ====
-    if resume_step <= 4:
-        logger.info("--- Step 4: ICP 备案查询 ---")
-        processed = set(cp.get("step4_templates", [])) if is_resume else None
-        mark_step_started(out_dir, None, 4)
-        _log_scan_event(task_id, 4, "INFO", "开始 ICP 备案查询")
-        ip_count = run_categorized_step4(out_dir, task_id,
-                                         skip_existing=is_resume,
-                                         processed_templates=processed,
-                                         stop_event=stop_event)
-        mark_step_completed(out_dir, None, 4)
-        logger.info("Step 4 完成: 查询 %d 个 IP", ip_count)
-        _log_scan_event(task_id, 4, "INFO",
-                        f"ICP 备案查询完成: 共查询 {ip_count} 个 IP")
-    else:
-        ip_count = _count_icp_entries(out_dir)
-        logger.info("Step 4 跳过（已完成）: %d 个 IP", ip_count)
+    # ==== Step 2/3/4: Nuclei / Host / ICP ====
+    vuln_count, host_count, ip_count = _run_steps_234(
+        out_dir=out_dir, poc_path=poc_path, resume_step=resume_step,
+        task_id=task_id, is_resume=is_resume, cp=cp,
+        stop_event=stop_event, track_task=False,
+    )
 
     results = {
         "step1": asset_count,
