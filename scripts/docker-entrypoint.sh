@@ -17,7 +17,13 @@ log()   { echo -e "${GREEN}[eScan]${NC} $1"; }
 warn()  { echo -e "${YELLOW}[eScan]${NC} $1"; }
 error() { echo -e "${RED}[eScan]${NC} $1"; }
 
-# ---- 1. 初始化 Nuclei 模板 ----
+# ---- 1. 下载 nuclei 二进制（后台执行，不阻塞应用启动） ----
+if ! command -v nuclei &>/dev/null; then
+    log "后台下载 nuclei 二进制（不阻塞启动）..."
+    bash scripts/download_nuclei.sh > /tmp/nuclei-download.log 2>&1 &
+fi
+
+# ---- 1b. 初始化 Nuclei 模板 ----
 NUCLEI_TEMPLATES_DIR="$HOME/.nuclei-templates"
 if command -v nuclei &>/dev/null; then
     if [ ! -d "$NUCLEI_TEMPLATES_DIR" ] || [ -z "$(ls -A "$NUCLEI_TEMPLATES_DIR" 2>/dev/null)" ]; then
