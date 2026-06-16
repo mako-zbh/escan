@@ -327,6 +327,23 @@ CREATE INDEX IF NOT EXISTS idx_assets_dedup_key
     ON discovered_assets(lower(host), port, lower(scheme));
 """),
 
+(8, "Composite indexes for hot query paths", """
+-- host_results: 漏洞列表的 EXISTS/LATERAL 子查询高频走 (task_id, template_id, host)
+-- 原 idx_host_results_task/template/host 为单列索引，EXISTS 关联查询无法高效走索引
+CREATE INDEX IF NOT EXISTS idx_host_results_task_tpl_host
+    ON host_results(task_id, template_id, host);
+
+-- scan_logs: prune_old_scan_logs 按 created_at 时间清理，原 (task_id, created_at) 复合索引
+-- 对纯时间过滤无效，需单列 created_at 索引
+CREATE INDEX IF NOT EXISTS idx_scan_logs_created
+    ON scan_logs(created_at);
+
+-- scan_results: 漏洞列表 ORDER BY scanned_at DESC LIMIT 分页
+-- 配合 task_id 过滤走 (task_id, scanned_at DESC) 复合索引
+CREATE INDEX IF NOT EXISTS idx_results_task_scanned
+    ON scan_results(task_id, scanned_at DESC);
+"""),
+
 ]
 
 

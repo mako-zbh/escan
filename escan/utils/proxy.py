@@ -197,21 +197,34 @@ class ProxyPool:
 
 _pool: ProxyPool | None = None
 _pool_lock = threading.Lock()
-_pool_initialized = False
+# 三态：None=未尝试；True=已成功初始化；False=初始化失败（可重试）
+_pool_initialized: bool | None = None
 
 
 def get_proxy_pool() -> ProxyPool | None:
-    """获取全局 ProxyPool 单例，首次调用时从配置初始化。"""
+    """获取全局 ProxyPool 单例，首次调用时从配置初始化。
+
+    初始化失败不会永久放弃（与旧版不同）：_pool_initialized 仅在成功时置 True，
+    失败时置 False 允许下次调用重试，使后续添加代理后能自动恢复。
+    返回 None 表示无代理配置或初始化失败（调用方应回退直连）。
+    """
     global _pool, _pool_initialized
-    if _pool_initialized:
+    if _pool_initialized is True:
         return _pool
 
     with _pool_lock:
-        if _pool_initialized:
+        if _pool_initialized is True:
             return _pool
-        _pool_initialized = True
-        _pool = ProxyPool.from_config()
-        return _pool
+        try:
+            _pool = ProxyPool.from_config()
+            # from_config 返回 None 表示无代理配置（非异常），标记完成避免重复尝试
+            _pool_initialized = True
+            return _pool
+        except Exception as e:
+            # 初始化失败（文件读取异常等）：标记失败，允许后续重试
+            _pool_initialized = False
+            logger.warning("代理池初始化失败，将重试: %s", e, exc_info=True)
+            return None
 
 
 def get_proxy(enabled: bool) -> dict[str, str | None]:
