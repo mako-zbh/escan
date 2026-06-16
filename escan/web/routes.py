@@ -74,6 +74,68 @@ def _serialize(obj):
     return obj
 
 
+# 从 matched_url 提取 host 的 SQL 表达式（list_vulnerabilities / export 共用）
+_VULN_HOST_EXPR = "(regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]"
+
+# ICP 关联的 LATERAL 子查询（两处 SELECT 完全相同，避免复制粘贴漂移）
+# 别名统一：外层 hr/ir2，子查询里 hr_sub/ir_sub，互不冲突
+_VULN_ICP_EXISTS_SQL = f"""EXISTS (
+    SELECT 1 FROM host_results hr_sub
+    JOIN icp_results ir_sub ON ir_sub.task_id = hr_sub.task_id
+        AND (ir_sub.ip_address = hr_sub.host OR ir_sub.domain = hr_sub.host)
+    WHERE hr_sub.template_id = sr.template_id
+      AND hr_sub.task_id = sr.task_id
+      AND hr_sub.host = {_VULN_HOST_EXPR}
+      AND (ir_sub.icp_number IS NOT NULL OR ir_sub.icp_api IS NOT NULL)
+)"""
+
+_VULN_ICP_NOT_EXISTS_SQL = _VULN_ICP_EXISTS_SQL.replace("EXISTS (", "NOT EXISTS (", 1)
+
+# 主查询的 ICP 关联 LATERAL 子查询（list/export 的 SELECT 列表共用）
+_VULN_ICP_LATERAL = """LEFT JOIN LATERAL (
+    SELECT ir2.domain AS icp_domain,
+           ir2.icp_number,
+           ir2.icp_api ->> 'company_name' AS icp_company
+    FROM host_results hr
+    JOIN icp_results ir2
+        ON ir2.task_id = hr.task_id
+        AND (ir2.ip_address = hr.host OR ir2.domain = hr.host)
+    WHERE hr.template_id = sr.template_id
+      AND hr.task_id = sr.task_id
+      AND hr.host = (regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]
+      AND (ir2.icp_number IS NOT NULL OR ir2.icp_api IS NOT NULL)
+    LIMIT 1
+) ir ON true"""
+
+
+def _build_vuln_where(severity: str, search: str, has_icp: str) -> tuple[str, list]:
+    """构建漏洞列表的 WHERE 子句及参数（list_vulnerabilities / export 共用）。
+
+    消除原先两处复制粘贴、别名不一致（hr3/hr2）的 WHERE 构造逻辑。
+
+    Returns:
+        (where_clause, params): where_clause 形如 "WHERE ... AND ..." 或空串
+    """
+    where: list[str] = []
+    params: list = []
+
+    if severity:
+        where.append("sr.severity = %s")
+        params.append(severity)
+
+    if search:
+        where.append("(pt.name ILIKE %s OR sr.matched_url ILIKE %s)")
+        params.extend([f"%{search}%", f"%{search}%"])
+
+    if has_icp == "1":
+        where.append(_VULN_ICP_EXISTS_SQL)
+    elif has_icp == "0":
+        where.append(_VULN_ICP_NOT_EXISTS_SQL)
+
+    where_clause = "WHERE " + " AND ".join(where) if where else ""
+    return where_clause, params
+
+
 def _sync_output_dir_from_checkpoint(cur, task_id: str):
     """从断点快照回写 output_dir。"""
     from pathlib import Path as _P
@@ -772,41 +834,7 @@ async def list_vulnerabilities(
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
 
-        where = []
-        params: list = []
-
-        if severity:
-            where.append("sr.severity = %s")
-            params.append(severity)
-
-        if search:
-            where.append("(pt.name ILIKE %s OR sr.matched_url ILIKE %s)")
-            params.extend([f"%{search}%", f"%{search}%"])
-
-        _host_expr = "(regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]"
-
-        if has_icp == "1":
-            where.append(f"""EXISTS (
-                SELECT 1 FROM host_results hr3
-                JOIN icp_results ir3 ON ir3.task_id = hr3.task_id
-                    AND (ir3.ip_address = hr3.host OR ir3.domain = hr3.host)
-                WHERE hr3.template_id = sr.template_id
-                  AND hr3.task_id = sr.task_id
-                  AND hr3.host = {_host_expr}
-                  AND (ir3.icp_number IS NOT NULL OR ir3.icp_api IS NOT NULL)
-            )""")
-        elif has_icp == "0":
-            where.append(f"""NOT EXISTS (
-                SELECT 1 FROM host_results hr3
-                JOIN icp_results ir3 ON ir3.task_id = hr3.task_id
-                    AND (ir3.ip_address = hr3.host OR ir3.domain = hr3.host)
-                WHERE hr3.template_id = sr.template_id
-                  AND hr3.task_id = sr.task_id
-                  AND hr3.host = {_host_expr}
-                  AND (ir3.icp_number IS NOT NULL OR ir3.icp_api IS NOT NULL)
-            )""")
-
-        where_clause = "WHERE " + " AND ".join(where) if where else ""
+        where_clause, params = _build_vuln_where(severity, search, has_icp)
 
         cur.execute(f"""
             SELECT COUNT(*)
@@ -826,20 +854,7 @@ async def list_vulnerabilities(
                    ir.icp_company
             FROM scan_results sr
             JOIN poc_templates pt ON pt.template_id = sr.template_id
-            LEFT JOIN LATERAL (
-                SELECT ir2.domain AS icp_domain,
-                       ir2.icp_number,
-                       ir2.icp_api ->> 'company_name' AS icp_company
-                FROM host_results hr
-                JOIN icp_results ir2
-                    ON ir2.task_id = hr.task_id
-                    AND (ir2.ip_address = hr.host OR ir2.domain = hr.host)
-                WHERE hr.template_id = sr.template_id
-                  AND hr.task_id = sr.task_id
-                  AND hr.host = (regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]
-                  AND (ir2.icp_number IS NOT NULL OR ir2.icp_api IS NOT NULL)
-                LIMIT 1
-            ) ir ON true
+            {_VULN_ICP_LATERAL}
             {where_clause}
             ORDER BY sr.scanned_at DESC
             LIMIT %s OFFSET %s
@@ -862,41 +877,7 @@ async def vulnerabilities_export(
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
 
-        where = []
-        params: list = []
-
-        if severity:
-            where.append("sr.severity = %s")
-            params.append(severity)
-
-        if search:
-            where.append("(pt.name ILIKE %s OR sr.matched_url ILIKE %s)")
-            params.extend([f"%{search}%", f"%{search}%"])
-
-        _host_expr = "(regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]"
-
-        if has_icp == "1":
-            where.append(f"""EXISTS (
-                SELECT 1 FROM host_results hr2
-                JOIN icp_results ir3 ON ir3.task_id = hr2.task_id
-                    AND (ir3.ip_address = hr2.host OR ir3.domain = hr2.host)
-                WHERE hr2.template_id = sr.template_id
-                  AND hr2.task_id = sr.task_id
-                  AND hr2.host = {_host_expr}
-                  AND (ir3.icp_number IS NOT NULL OR ir3.icp_api IS NOT NULL)
-            )""")
-        elif has_icp == "0":
-            where.append(f"""NOT EXISTS (
-                SELECT 1 FROM host_results hr2
-                JOIN icp_results ir3 ON ir3.task_id = hr2.task_id
-                    AND (ir3.ip_address = hr2.host OR ir3.domain = hr2.host)
-                WHERE hr2.template_id = sr.template_id
-                  AND hr2.task_id = sr.task_id
-                  AND hr2.host = {_host_expr}
-                  AND (ir3.icp_number IS NOT NULL OR ir3.icp_api IS NOT NULL)
-            )""")
-
-        where_clause = "WHERE " + " AND ".join(where) if where else ""
+        where_clause, params = _build_vuln_where(severity, search, has_icp)
 
         cur.execute(f"""
             SELECT pt.name AS vuln_name,
@@ -908,20 +889,7 @@ async def vulnerabilities_export(
                    ir.icp_company
             FROM scan_results sr
             JOIN poc_templates pt ON pt.template_id = sr.template_id
-            LEFT JOIN LATERAL (
-                SELECT ir2.domain AS icp_domain,
-                       ir2.icp_number,
-                       ir2.icp_api ->> 'company_name' AS icp_company
-                FROM host_results hr
-                JOIN icp_results ir2
-                    ON ir2.task_id = hr.task_id
-                    AND (ir2.ip_address = hr.host OR ir2.domain = hr.host)
-                WHERE hr.template_id = sr.template_id
-                  AND hr.task_id = sr.task_id
-                  AND hr.host = (regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]
-                  AND (ir2.icp_number IS NOT NULL OR ir2.icp_api IS NOT NULL)
-                LIMIT 1
-            ) ir ON true
+            {_VULN_ICP_LATERAL}
             {where_clause}
             ORDER BY sr.scanned_at DESC
         """, params)
