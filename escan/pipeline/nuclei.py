@@ -71,12 +71,13 @@ def scan(
 
     # 用 -j（JSONL）输出到 stdout，去掉 -o（-o + -silent 下 stdout 无输出，on_hit 无法触发）
     # 命中行从 stdout 实时读取，同时写入 output_file 保持兼容
+    # -nc: 禁用颜色输出（避免 ANSI 码干扰 JSON 解析）
     cmd = [
         nuclei,
         "-l", target_file,
         "-t", template,
         "-c", str(concurrency),
-        "-j", "-silent",  # -j: JSONL 输出到 stdout；-silent: 抑制 banner/进度
+        "-j", "-silent", "-nc",  # -j: JSONL；-silent: 抑制 banner；-nc: 无颜色
     ]
     if severity:
         cmd.extend(["-s", severity])
@@ -123,6 +124,9 @@ def scan(
 
     # output_file 由我们手动写入（nuclei 不再用 -o）
     import json as _json
+    import re as _re
+    # 去除 ANSI 颜色码的正则
+    _ansi_re = _re.compile(r"\x1B\[[0-9;]*[a-zA-Z]")
 
     assert proc.stdout is not None
     try:
@@ -132,13 +136,22 @@ def scan(
                 if not line:
                     continue
 
-                # 解析 JSONL，提取 matched-url（兼容旧版纯文本输出）
-                hit_url = line
+                # 去除 ANSI 颜色码（nuclei 输出可能含颜色码）
+                clean = _ansi_re.sub("", line)
+
+                # 尝试解析 JSONL，提取 URL（nuclei v3 字段名）
+                hit_url = clean
                 try:
-                    obj = _json.loads(line)
-                    hit_url = obj.get("matched-url") or obj.get("matched") or line
+                    obj = _json.loads(clean)
+                    hit_url = (
+                        obj.get("matched-at")
+                        or obj.get("matched-url")
+                        or obj.get("url")
+                        or obj.get("host")
+                        or clean
+                    )
                 except (_json.JSONDecodeError, ValueError):
-                    pass  # 非 JSON 行（理论上 -j 模式不会出现）
+                    pass  # 非 JSON 行（纯文本格式），直接用 clean
 
                 hit_count += 1
                 out_f.write(hit_url + "\n")
