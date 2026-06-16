@@ -176,6 +176,14 @@ LOG_LEVEL = _env("LOG_LEVEL", "INFO")
 AGENT_CONCURRENCY = getint("AGENT_CONCURRENCY", "3")
 SEARCH_ENGINE = _env("SEARCH_ENGINE", "fofa")
 
+# --- 认证（单管理员 + JWT） ---
+# ADMIN_PASSWORD 为空时禁用登录认证（回退无鉴权模式，仅 localhost 可用）
+ADMIN_USERNAME = _env("ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = _env("ADMIN_PASSWORD", "")
+# JWT_SECRET 为空时启动时随机生成（重启后已签发的 token 失效）
+JWT_SECRET = _env("JWT_SECRET", "")
+JWT_EXPIRE_HOURS = getint("JWT_EXPIRE_HOURS", "24")
+
 # --- 代理池 ---
 PROXY_FILE = _env("PROXY_FILE", "proxies.txt")
 PROXY_LIST = _env("PROXY_LIST")

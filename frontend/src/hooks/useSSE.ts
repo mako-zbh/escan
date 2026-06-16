@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import type { SSEProgressEvent } from '../types';
 import { useSSEStream } from './useSSEStream';
+import { sseUrl } from '../services/api';
 
 /**
  * 订阅扫描进度 SSE 流（/api/scans/:id/stream）。
@@ -11,7 +12,7 @@ export function useSSE(taskId: string | null) {
   const [data, setData] = useState<SSEProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const url = taskId ? `/api/scans/${taskId}/stream` : null;
+  const url = taskId ? sseUrl(`/scans/${taskId}/stream`) : null;
 
   // handlers 用 useCallback 稳定引用（useSSEStream 内部存 ref，但仍传稳定值更安全）
   const onEvent = useCallback((eventType: string, parsed: any) => {

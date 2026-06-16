@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .routes import router
+from .routes import router, public_router
 
 logger = logging.getLogger("web.app")
 
@@ -130,8 +130,14 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # API 路由优先注册
-    app.include_router(router, prefix="/api")
+    # API 路由注册
+    # public_router: 无需鉴权（health、auth/login、auth/check、SSE 流）
+    # router: 全部业务端点，需要 JWT 鉴权
+    from .auth import require_auth
+    from fastapi import Depends
+
+    app.include_router(public_router, prefix="/api")
+    app.include_router(router, prefix="/api", dependencies=[Depends(require_auth)])
 
     # 前端静态文件（兜底）
     _mount_frontend(app)

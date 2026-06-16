@@ -14,6 +14,13 @@ import time
 from pathlib import Path as FsPath
 
 from fastapi import APIRouter, HTTPException, Query, BackgroundTasks, Header, Request
+from fastapi.security import HTTPBearer
+from pydantic import BaseModel
+
+from .auth import (
+    is_auth_enabled, verify_credentials, create_access_token,
+    verify_token, require_auth, require_auth_query,
+)
 from fastapi.responses import Response, StreamingResponse
 
 from ..config import POC_DIR
@@ -51,6 +58,8 @@ from .models import (
 )
 
 router = APIRouter()
+# 公开路由（无需鉴权）：health、auth/login、auth/check、SSE 流
+public_router = APIRouter()
 logger = get_logger("web.routes")
 
 # 后台扫描管理
@@ -153,9 +162,47 @@ def _sync_output_dir_from_checkpoint(cur, task_id: str):
 
 # --- Health ---
 
-@router.get("/health", tags=["System"])
+@public_router.get("/health", tags=["System"])
 async def health():
     return {"status": "ok"}
+
+
+# --- Auth ---
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+@public_router.post("/auth/login", tags=["Auth"])
+async def login(body: LoginRequest):
+    """管理员登录，成功返回 JWT token。"""
+    if not is_auth_enabled():
+        raise HTTPException(status_code=403, detail="认证未启用（未配置 ADMIN_PASSWORD）")
+    if not verify_credentials(body.username, body.password):
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    token, expires_at = create_access_token(body.username)
+    return {
+        "token": token,
+        "expires_at": expires_at.isoformat(),
+        "username": body.username,
+    }
+
+
+@public_router.get("/auth/check", tags=["Auth"])
+async def auth_check(authorization: str | None = Header(default=None)):
+    """检查当前 token 是否有效（前端路由守卫用）。"""
+    if not is_auth_enabled():
+        return {"valid": True, "auth_enabled": False}
+    if not authorization:
+        raise HTTPException(status_code=401, detail="未提供认证凭据")
+    parts = authorization.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise HTTPException(status_code=401, detail="认证格式错误")
+    username = verify_token(parts[1])
+    if username is None:
+        raise HTTPException(status_code=401, detail="token 无效或已过期")
+    return {"valid": True, "auth_enabled": True, "username": username}
 
 
 # --- Stats ---
@@ -663,9 +710,13 @@ async def scan_logs(
         return _serialize(logs)
 
 
-@router.get("/scans/{task_id}/stream", tags=["SSE"])
-async def scan_progress_stream(task_id: str):
-    """SSE 端点 — 实时推送扫描进度事件。"""
+@public_router.get("/scans/{task_id}/stream", tags=["SSE"])
+async def scan_progress_stream(task_id: str, token: str | None = Query(default=None)):
+    """SSE 端点 — 实时推送扫描进度事件。
+
+    EventSource 不支持自定义 header，通过 query 参数 ?token=xxx 传 JWT。
+    """
+    require_auth_query(token)  # 认证未启用时放行
     from .sse import sse_progress_generator
     return StreamingResponse(
         sse_progress_generator(task_id),
@@ -678,9 +729,13 @@ async def scan_progress_stream(task_id: str):
     )
 
 
-@router.get("/scans/{task_id}/logs/stream", tags=["SSE"])
-async def scan_logs_stream(task_id: str):
-    """SSE 端点 — 实时推送扫描日志行。"""
+@public_router.get("/scans/{task_id}/logs/stream", tags=["SSE"])
+async def scan_logs_stream(task_id: str, token: str | None = Query(default=None)):
+    """SSE 端点 — 实时推送扫描日志行。
+
+    EventSource 不支持自定义 header，通过 query 参数 ?token=xxx 传 JWT。
+    """
+    require_auth_query(token)
     from .sse import sse_log_generator
     return StreamingResponse(
         sse_log_generator(task_id),
