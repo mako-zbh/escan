@@ -69,13 +69,14 @@ def scan(
 
     nuclei = find_nuclei()
 
+    # 用 -j（JSONL）输出到 stdout，去掉 -o（-o + -silent 下 stdout 无输出，on_hit 无法触发）
+    # 命中行从 stdout 实时读取，同时写入 output_file 保持兼容
     cmd = [
         nuclei,
         "-l", target_file,
         "-t", template,
-        "-o", output_file,
         "-c", str(concurrency),
-        "-silent",
+        "-j", "-silent",  # -j: JSONL 输出到 stdout；-silent: 抑制 banner/进度
     ]
     if severity:
         cmd.extend(["-s", severity])
@@ -120,20 +121,34 @@ def scan(
     stderr_thread = threading.Thread(target=_read_stderr, daemon=True)
     stderr_thread.start()
 
+    # output_file 由我们手动写入（nuclei 不再用 -o）
+    import json as _json
+
     assert proc.stdout is not None
     try:
-        for raw in proc.stdout:
-            line = raw.rstrip("\r\n")
-            if not line:
-                continue
-            hit_count += 1
-            # on_hit 仅推送事件；output_file 由 nuclei -o 自行写入，二者来源一致
-            _safe_callback(on_hit, line)
+        with open(output_file, "w", encoding="utf-8") as out_f:
+            for raw in proc.stdout:
+                line = raw.rstrip("\r\n")
+                if not line:
+                    continue
 
-            # 响应停止：尽快终止进程
-            if stop_event is not None and stop_event.is_set():
-                stopped = True
-                break
+                # 解析 JSONL，提取 matched-url（兼容旧版纯文本输出）
+                hit_url = line
+                try:
+                    obj = _json.loads(line)
+                    hit_url = obj.get("matched-url") or obj.get("matched") or line
+                except (_json.JSONDecodeError, ValueError):
+                    pass  # 非 JSON 行（理论上 -j 模式不会出现）
+
+                hit_count += 1
+                out_f.write(hit_url + "\n")
+                out_f.flush()  # 实时落盘，便于其他进程读取
+                _safe_callback(on_hit, hit_url)
+
+                # 响应停止：尽快终止进程
+                if stop_event is not None and stop_event.is_set():
+                    stopped = True
+                    break
     finally:
         if stopped and proc.poll() is None:
             proc.terminate()
@@ -146,7 +161,6 @@ def scan(
 
     rc = proc.returncode
     if stopped:
-        # 被用户中断，用 130（128+SIGINT）语义化返回
         rc = 130
         msg = "nuclei 扫描已停止"
         logger.warning(msg)
@@ -155,14 +169,5 @@ def scan(
         logger.warning("nuclei 退出码 %d", rc)
         _safe_callback(on_log, "warning", f"nuclei 退出码 {rc}")
 
-    # 统计结果：以落盘文件为准（nuclei -o 写入；被停止时可能只写入部分）
-    # 被停止时不统计，直接以 stdout 累计的命中数为准
-    count = hit_count if stopped else 0
-    if not stopped and os.path.isfile(output_file):
-        with open(output_file, encoding="utf-8") as f:
-            count = sum(1 for line in f if line.strip())
-        logger.info("Nuclei 扫描完成: 发现 %d 个漏洞 → %s", count, output_file)
-    elif not stopped:
-        logger.info("Nuclei 扫描完成: 未发现漏洞")
-
+    logger.info("Nuclei 扫描完成: 发现 %d 个漏洞 → %s", hit_count, output_file)
     return rc
