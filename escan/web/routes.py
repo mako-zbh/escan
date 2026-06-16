@@ -501,8 +501,8 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
                 "step": step, "message": message,
                 "current": current, "total": total,
             })
-        except Exception:
-            pass
+        except Exception as _e:
+            logger.debug("SSE 进度推送失败 (task=%s): %s", task_id, _e, exc_info=True)
 
     def _publish_log(log_id, step, level, message, created_at):
         """发布日志到 SSE（线程安全）。"""
@@ -511,8 +511,8 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
                 "id": log_id, "step": step, "level": level,
                 "message": message, "created_at": created_at,
             })
-        except Exception:
-            pass
+        except Exception as _e:
+            logger.debug("SSE 日志推送失败 (task=%s): %s", task_id, _e, exc_info=True)
 
     try:
         # 写入启动日志（DB + SSE）
@@ -521,8 +521,8 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
             with _get_cursor() as cur:
                 if cur is not None:
                     _insert_log(cur, task_id, None, "INFO", "扫描已启动")
-        except Exception:
-            pass
+        except Exception as _e:
+            logger.debug("写入启动日志失败 (task=%s): %s", task_id, _e, exc_info=True)
         _publish_log(None, None, "INFO", "扫描已启动", None)
 
         if scan_type == "categorized-incremental":
