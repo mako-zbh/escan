@@ -1151,10 +1151,10 @@ def _write_dotenv(data: dict[str, str]) -> None:
 
 
 def _reload_proxy_pool():
-    """强制重新加载代理池单例。"""
+    """强制重新加载代理池单例（添加/删除代理后调用）。"""
     from ..utils import proxy as proxy_mod
     proxy_mod._pool = None
-    proxy_mod._pool_initialized = False
+    proxy_mod._pool_initialized = None  # 重置为未尝试状态，下次 get_proxy_pool 重新初始化
 
 
 @router.get("/proxy/status", response_model=ProxyStatusResponse, tags=["Proxy"])
