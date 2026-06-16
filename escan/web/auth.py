@@ -5,61 +5,83 @@
 
 ADMIN_PASSWORD 为空时禁用认证（回退无鉴权模式）。
 JWT_SECRET 为空时启动时随机生成（重启后 token 失效）。
+
+注意：不从 config.py import 模块级常量（ADMIN_PASSWORD 等），
+因为那些值在 config.py 模块加载时固化，config 热重载不更新它们。
+这里通过 config.get() 实时读取，确保 .env.local 修改后立即生效。
 """
 
 from __future__ import annotations
 
 import hmac
 import logging
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
 import jwt
 from fastapi import Header, HTTPException
 
-from ..config import ADMIN_PASSWORD, ADMIN_USERNAME, JWT_EXPIRE_HOURS, JWT_SECRET
+from .. import config as _cfg
 
 logger = logging.getLogger("web.auth")
 
-# JWT_SECRET 未配置时启动时随机生成（进程重启后失效）
-_jwt_secret = JWT_SECRET or secrets.token_urlsafe(32)
-if not JWT_SECRET:
-    logger.warning(
-        "JWT_SECRET 未配置，使用随机密钥（重启后已签发的 token 将失效）。"
-        "建议在 .env.local 中设置固定 JWT_SECRET。"
-    )
+
+def _get_admin_password() -> str:
+    """实时读取管理员密码（支持 config 热重载）。"""
+    return _cfg.get("ADMIN_PASSWORD") or os.environ.get("ADMIN_PASSWORD", "")
+
+
+def _get_admin_username() -> str:
+    return _cfg.get("ADMIN_USERNAME") or os.environ.get("ADMIN_USERNAME", "admin")
+
+
+def _get_jwt_secret() -> str:
+    secret = _cfg.get("JWT_SECRET") or os.environ.get("JWT_SECRET", "")
+    if not secret:
+        secret = secrets.token_urlsafe(32)
+    return secret
+
+
+def _get_expire_hours() -> int:
+    try:
+        return int(_cfg.get("JWT_EXPIRE_HOURS") or os.environ.get("JWT_EXPIRE_HOURS", "24"))
+    except (ValueError, TypeError):
+        return 24
 
 
 def is_auth_enabled() -> bool:
     """认证是否启用（ADMIN_PASSWORD 非空即启用）。"""
-    return bool(ADMIN_PASSWORD)
+    return bool(_get_admin_password())
 
 
 def verify_credentials(username: str, password: str) -> bool:
     """校验用户名密码（恒定时间比较防时序攻击）。"""
     if not is_auth_enabled():
         return False
-    user_ok = hmac.compare_digest(username, ADMIN_USERNAME)
-    pass_ok = hmac.compare_digest(password, ADMIN_PASSWORD)
+    admin_user = _get_admin_username()
+    admin_pass = _get_admin_password()
+    user_ok = hmac.compare_digest(username, admin_user)
+    pass_ok = hmac.compare_digest(password, admin_pass)
     return user_ok and pass_ok
 
 
 def create_access_token(username: str) -> tuple[str, datetime]:
     """签发 JWT，返回 (token, expires_at)。"""
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRE_HOURS)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=_get_expire_hours())
     payload = {
         "sub": username,
         "exp": expires_at,
         "iat": datetime.now(timezone.utc),
     }
-    token = jwt.encode(payload, _jwt_secret, algorithm="HS256")
+    token = jwt.encode(payload, _get_jwt_secret(), algorithm="HS256")
     return token, expires_at
 
 
 def verify_token(token: str) -> str | None:
     """验证 JWT，返回 username 或 None。"""
     try:
-        payload = jwt.decode(token, _jwt_secret, algorithms=["HS256"])
+        payload = jwt.decode(token, _get_jwt_secret(), algorithms=["HS256"])
         return payload.get("sub")
     except jwt.PyJWTError:
         return None
