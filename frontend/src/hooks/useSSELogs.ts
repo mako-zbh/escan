@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import type { SSELogEvent } from '../types';
 import { useSSEStream } from './useSSEStream';
+import { sseUrl } from '../services/api';
 
 /**
  * 订阅扫描日志 SSE 流（/api/scans/:id/logs/stream）。
@@ -10,7 +11,7 @@ import { useSSEStream } from './useSSEStream';
 export function useSSELogs(taskId: string | null) {
   const [logs, setLogs] = useState<SSELogEvent[]>([]);
 
-  const url = taskId ? `/api/scans/${taskId}/logs/stream` : null;
+  const url = taskId ? sseUrl(`/scans/${taskId}/logs/stream`) : null;
 
   const onEvent = useCallback((eventType: string, parsed: any) => {
     if (eventType === 'log') {

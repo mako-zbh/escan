@@ -18,20 +18,31 @@ import type {
 
 const API_BASE = '/api';
 
-/** 读取本地存储的管理员 token（配置页鉴权用，无则依赖 localhost 放行） */
-function getAdminToken(): string | null {
+/** 读取 JWT token */
+export function getToken(): string | null {
   try {
-    return localStorage.getItem('escan_admin_token');
+    return localStorage.getItem('escan_jwt');
   } catch {
     return null;
   }
 }
 
-/** 构建请求头，按需注入 X-Admin-Token */
+/** 清除 token 并跳转登录页（401 拦截用） */
+function handleUnauthorized() {
+  localStorage.removeItem('escan_jwt');
+  if (window.location.pathname !== '/login') {
+    window.location.href = '/login';
+  }
+}
+
+/** 构建请求头，注入 Authorization: Bearer <jwt> */
 function buildHeaders(extra?: HeadersInit): HeadersInit {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const token = getAdminToken();
-  if (token) headers['X-Admin-Token'] = token;
+  const token = getToken();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  // 兼容旧 X-Admin-Token（配置页可能仍使用）
+  const adminToken = localStorage.getItem('escan_admin_token');
+  if (adminToken) headers['X-Admin-Token'] = adminToken;
   if (extra) Object.assign(headers, extra as Record<string, string>);
   return headers;
 }
@@ -41,12 +52,33 @@ async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
     headers: buildHeaders(),
     ...init,
   });
+  if (res.status === 401) {
+    handleUnauthorized();
+    throw new Error('登录已过期，请重新登录');
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || err.error || `HTTP ${res.status}`);
   }
   return res.json();
 }
+
+/** 获取 SSE 流 URL（附加 token query 参数，EventSource 不支持 header） */
+export function sseUrl(path: string): string {
+  const token = getToken();
+  const sep = path.includes('?') ? '&' : '?';
+  return `${API_BASE}${path}${token ? `${sep}token=${encodeURIComponent(token)}` : ''}`;
+}
+
+// Auth
+export const login = (username: string, password: string) =>
+  fetchJSON<{ token: string; expires_at: string; username: string }>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  });
+
+export const checkAuth = () =>
+  fetchJSON<{ valid: boolean; auth_enabled?: boolean; username?: string }>('/auth/check');
 
 // System
 export const getHealth = () => fetchJSON<{ status: string }>('/health');
