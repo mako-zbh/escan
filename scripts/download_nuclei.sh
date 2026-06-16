@@ -21,11 +21,19 @@ case "$ARCH" in
 esac
 
 URL="https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}.zip"
+# GitHub 直连不通时用国内镜像（ghfast.top）作为 fallback
+MIRROR_PREFIX="https://ghfast.top/"
 echo "[nuclei] 下载: $URL"
 
-# 尝试下载（最多 3 次，每次超时 60s）
+# 尝试下载（最多 3 次，每次超时 60s；GitHub 失败后尝试镜像）
 for i in 1 2 3; do
-    if curl -fsSL --connect-timeout 60 --max-time 120 -o /tmp/nuclei.zip "$URL" 2>&1; then
+    DOWNLOAD_URL="$URL"
+    # 第 2 次起切换到镜像
+    if [ "$i" -ge 2 ]; then
+        DOWNLOAD_URL="${MIRROR_PREFIX}${URL}"
+        echo "[nuclei] 切换镜像: $DOWNLOAD_URL"
+    fi
+    if curl -fsSL --connect-timeout 30 --max-time 120 -o /tmp/nuclei.zip "$DOWNLOAD_URL" 2>&1; then
         if unzip -o /tmp/nuclei.zip -d /tmp/nuclei-extract 2>/dev/null; then
             find /tmp/nuclei-extract -name "nuclei" -type f -exec cp {} "$NUCLEI_BIN" \;
             chmod +x "$NUCLEI_BIN"
