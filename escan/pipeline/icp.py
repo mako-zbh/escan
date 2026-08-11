@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
-from ..config import ICP_THREADS, ICP_DELAY, PROXY_ENABLED_ICP
+from ..config import ICP_THREADS, ICP_DELAY, PROXY_ENABLED_ICP, AIZHAN_COOKIE
 from ..logging_config import get_logger
 from ..utils.network import is_ipv4, get_main_domain
 from ..utils.proxy import get_proxy
@@ -32,8 +32,18 @@ def _build_session() -> requests.Session:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.5",
+        "Referer": "https://dns.aizhan.com/",
     })
     s.proxies = get_proxy(PROXY_ENABLED_ICP)
+
+    # 注入 AIZHAN_COOKIE（爱站反爬需要 Cookie 认证）
+    if AIZHAN_COOKIE:
+        for cookie_pair in AIZHAN_COOKIE.split(";"):
+            cookie_pair = cookie_pair.strip()
+            if "=" in cookie_pair:
+                key, value = cookie_pair.split("=", 1)
+                s.cookies.set(key.strip(), value.strip())
+
     return s
 
 
@@ -95,7 +105,10 @@ def _query_aizhan(ip: str, session: requests.Session) -> dict:
                 continue
 
             resp.raise_for_status()
-            return {"ip": ip, "results": parse_aizhan_html(resp.text), "source": "aizhan", "error": None}
+            results = parse_aizhan_html(resp.text)
+            if not results:
+                logger.warning("%s aizhan 返回 200 但无数据（可能被反爬拦截或该 IP 无绑定域名）", ip)
+            return {"ip": ip, "results": results, "source": "aizhan", "error": None}
 
         except requests.HTTPError as e:
             if e.response is not None and e.response.status_code == 429:
@@ -147,6 +160,8 @@ def query_ip138(ip: str, session: requests.Session) -> dict:
 
         resp.raise_for_status()
         domains = parse_ip138_html(resp.text)
+        if not domains:
+            logger.warning("%s ip138 返回 200 但无数据（可能被反爬拦截或该 IP 无绑定域名）", ip)
         return {"ip": ip, "domains": domains, "source": "ip138", "error": None}
 
     except Exception as e:
@@ -261,11 +276,11 @@ def batch_query_icp_api(
 
 
 # ---------------------------------------------------------------------------
-# 聚合查询 — 合并爱站 + ip138
+# IP 域名反查（仅 ip138）
 # ---------------------------------------------------------------------------
 
 def query_ip(ip: str, delay: float = ICP_DELAY) -> dict:
-    """查询单个 IP 的域名和备案信息（聚合爱站 + ip138）。
+    """查询单个 IP 的域名信息（仅 ip138）。
 
     Returns:
         {"ip": ..., "results": list[dict], "error": str | None}
@@ -275,30 +290,22 @@ def query_ip(ip: str, delay: float = ICP_DELAY) -> dict:
         time.sleep(delay + jitter)
 
     session = _build_session()
-
-    aizhan_result = _query_aizhan(ip, session)
     ip138_result = query_ip138(ip, session)
 
-    # 合并结果 — 爱站为主，ip138 补充缺失域名
-    merged_results = list(aizhan_result.get("results", []))
-    aizhan_domains = {r.get("domain") for r in merged_results if r.get("domain")}
+    # ip138 返回 domains: list[str]，转为 results: list[dict] 格式兼容下游
+    results = [{"domain": d, "icp": None, "source": "ip138"} for d in ip138_result.get("domains", [])]
 
-    for domain in ip138_result.get("domains", []):
-        if domain and domain not in aizhan_domains:
-            merged_results.append({"domain": domain, "icp": None, "source": "ip138"})
-            aizhan_domains.add(domain)
+    # 每个 IP 都输出反查结果，避免无日志假死
+    if results:
+        domains_str = ", ".join(d["domain"] for d in results[:5])
+        if len(results) > 5:
+            domains_str += f" ... 共 {len(results)} 个"
+        logger.info("%s ip138 → %d 个域名: %s", ip, len(results), domains_str)
+    else:
+        err = ip138_result.get("error")
+        logger.info("%s ip138 → 无域名%s", ip, f" ({err})" if err else "")
 
-    # 合并错误信息
-    combined_error = None
-    errors = []
-    if aizhan_result.get("error"):
-        errors.append(f"aizhan: {aizhan_result['error']}")
-    if ip138_result.get("error"):
-        errors.append(f"ip138: {ip138_result['error']}")
-    if errors:
-        combined_error = "; ".join(errors)
-
-    return {"ip": ip, "results": merged_results, "error": combined_error}
+    return {"ip": ip, "results": results, "error": ip138_result.get("error")}
 
 
 # ---------------------------------------------------------------------------

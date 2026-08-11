@@ -83,22 +83,129 @@ def _use_official_api() -> bool:
     return bool(FOFA_KEY)
 
 
-def _build_proxy_headers() -> dict:
+def _proxy_origin() -> str:
+    """从 FOFA_API 推导站点 Origin（scheme://host）。"""
     from urllib.parse import urlparse
-    fofa_api = config.get("FOFA_API")
-    parsed = urlparse(fofa_api)
-    origin = f"{parsed.scheme}://{parsed.hostname}"
-    return {
+    parsed = urlparse(config.get("FOFA_API"))
+    return f"{parsed.scheme}://{parsed.hostname}"
+
+
+def _proxy_headers(extra: dict | None = None) -> dict:
+    """构造代理请求通用头。Cookie 由 requests.Session 管理，不在这里写死。"""
+    origin = _proxy_origin()
+    h = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.7060.96 Safari/537.36",
         "Accept": "application/json, text/javascript, */*; q=0.01",
         "Accept-Language": "zh-CN,zh;q=0.9",
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "X-Requested-With": "XMLHttpRequest",
         "Origin": origin,
-        "Referer": f"{origin}/app/fofa-vip",
-        "Cookie": config.get("FOFA_PROXY_COOKIE"),
+        "Referer": f"{origin}/fofa-vip",
     }
+    if extra:
+        h.update(extra)
+    return h
+
+
+def _is_password_gate(text: str) -> bool:
+    """识别 fancypig 页面加密的拦截页（命中需重新授权）。"""
+    head = text[:2048].lower()
+    return "pagepwd" in head or "fancypig" in head or "该页面已加密" in text[:2048]
+
+
+# ---------------------------------------------------------------------------
+# 代理会话管理 —— 复用 Cookie + 失效自动重授权
+# ---------------------------------------------------------------------------
+
+# 进程级单例 session：复用 mk_encrypt_* 授权 Cookie，避免每次查询都重新登录。
+# fancypig 授权 Cookie 通常长期有效，只在服务端清理或换部署时才失效。
+_proxy_session: requests.Session | None = None
+_proxy_session_initialized: bool = False
+_proxy_auth_lock = __import__("threading").Lock()
+
+
+def _get_proxy_session() -> requests.Session:
+    """获取（必要时初始化）代理会话。
+
+    初始化时把 .env.local 里的 FOFA_PROXY_COOKIE 灌入会话，作为授权态起点；
+    后续命中密码页时会触发 _auth_proxy_session() 重新授权。
+    """
+    global _proxy_session, _proxy_session_initialized
+    with _proxy_auth_lock:
+        if _proxy_session is None:
+            sess = requests.Session()
+            sess.headers.update(_proxy_headers())
+            # 灌入配置中的 Cookie（可能是 mk_encrypt_* 授权态或 PHPSESSID）
+            configured = config.get("FOFA_PROXY_COOKIE")
+            if configured:
+                for pair in configured.split(";"):
+                    pair = pair.strip()
+                    if "=" in pair:
+                        k, v = pair.split("=", 1)
+                        sess.cookies.set(k.strip(), v.strip())
+            _proxy_session = sess
+            _proxy_session_initialized = True
+            logger.debug("FOFA 代理会话已初始化，已加载配置 Cookie（%d 个）", len(sess.cookies))
+        return _proxy_session
+
+
+def _reset_proxy_session() -> None:
+    """重置会话（保留底层对象，清掉所有 Cookie）。"""
+    global _proxy_session
+    with _proxy_auth_lock:
+        if _proxy_session is not None:
+            _proxy_session.cookies.clear()
+
+
+def _auth_proxy_session() -> bool:
+    """模拟浏览器走 fancypig 页面加密授权流程。
+
+    流程：GET /fofa-vip（建/刷新 session）→ POST /fofa-vip pagepwd（写入授权 Cookie）。
+    授权成功后服务端下发 mk_encrypt_* Cookie，由 Session 自动保存，后续查询复用。
+
+    需要 FOFA_PROXY_PAGEPWD 配置项（页面密码）。Returns: True 表示授权成功。
+    """
+    pagepwd = config.get("FOFA_PROXY_PAGEPWD")
+    if not pagepwd:
+        logger.error(
+            "FOFA 代理会话失效（命中页面密码拦截），但 FOFA_PROXY_PAGEPWD 未配置，"
+            "无法自动重新授权。请在 .env.local 配置 FOFA_PROXY_PAGEPWD=<页面密码>"
+        )
+        return False
+
+    sess = _get_proxy_session()
+    origin = _proxy_origin()
+    auth_url = f"{origin}/fofa-vip"
+
+    try:
+        # 1) 先 GET 一次确保拿到 PHPSESSID（fancypig 需要 session 上下文）
+        sess.get(auth_url, allow_redirects=False, timeout=20)
+        # 2) POST 页面密码完成授权
+        resp = sess.post(auth_url, data={"pagepwd": pagepwd},
+                         allow_redirects=False, timeout=20)
+    except Exception as e:
+        logger.error("FOFA 代理授权请求失败: %s", e)
+        return False
+
+    # 授权成功的判据：响应不再是密码页 + 下发了 mk_encrypt_* Cookie
+    if _is_password_gate(resp.text or ""):
+        logger.error(
+            "FOFA 代理授权失败：提交页面密码后仍返回拦截页（密码错误? 长度=%d, body=%r）",
+            len(resp.text or ""), (resp.text or "")[:160]
+        )
+        return False
+
+    has_auth_cookie = any(k.lower().startswith("mk_encrypt") for k in sess.cookies.keys())
+    if not has_auth_cookie:
+        logger.warning("FOFA 代理授权响应无 mk_encrypt_* Cookie，授权态不确定（继续尝试查询）")
+    else:
+        cookie_keys = [k for k in sess.cookies.keys() if k.lower().startswith("mk_encrypt")]
+        logger.info("FOFA 代理授权成功，已获得授权 Cookie: %s", ", ".join(cookie_keys))
+        # 提示用户可固化到 .env.local（FOFA_PROXY_COOKIE），减少每次冷启动都要授权
+        logger.debug(
+            "提示：可将该授权 Cookie 固化到 .env.local 的 FOFA_PROXY_COOKIE 以减少授权开销"
+        )
+    return True
 
 
 def _parse_results(data: dict) -> list[FofaAsset]:
@@ -146,6 +253,144 @@ def _parse_results(data: dict) -> list[FofaAsset]:
     return list(seen.values())
 
 
+# ---------------------------------------------------------------------------
+# shenxd 代理（map.shenxd.top/fofa/fofa1.php）— HTML 表格接口
+# 与 hacktwohub 代理协议完全不同：
+#   - 请求体：query=<FOFA语句>&fofa_ts=<数量>（非 action=fofa_cx&fofa_yf=）
+#   - 响应：  HTML 表格（非 JSON），每行 <td>序号</td><td><a href="URL">URL</a></td><td>IP</td><td>端口</td>
+#   - 鉴权：  PHPSESSID + user_key Cookie，cookie 失效返回 302
+# ---------------------------------------------------------------------------
+
+# 表格行：<tr><td>序号</td><td><a href="URL" ...>URL</a></td><td>IP</td><td>端口</td></tr>
+_HTML_ROW_RE = re.compile(
+    r'<tr>\s*<td>\d+</td>\s*<td>(.*?)</td>\s*<td>(.*?)</td>\s*<td>(.*?)</td>\s*</tr>',
+    re.S,
+)
+# alert 提示框（info/warning/danger），提取"共查询到 N 条结果"或错误信息
+_HTML_ALERT_RE = re.compile(
+    r'class="alert\s+alert-(\w+)"[^>]*>(.*?)</div>', re.S,
+)
+
+
+def _parse_html_table_results(html: str) -> list[FofaAsset]:
+    """解析 shenxd 代理返回的 HTML 表格为 FofaAsset 列表。
+
+    表格结构::
+
+        <tr><td>1</td><td><a href="https://x.com">https://x.com</a></td><td>1.2.3.4</td><td>443</td></tr>
+
+    返回的 FofaAsset 的 title/fid 为 None（该接口不提供）。
+    """
+    seen: dict[tuple, FofaAsset] = {}
+    for url_cell, ip_cell, port_cell in _HTML_ROW_RE.findall(html):
+        # URL 在 <a href="..."> 里，取不到则用 cell 文本
+        url_match = re.search(r'href="([^"]+)"', url_cell)
+        raw_url = (url_match.group(1) if url_match else re.sub(r"<[^>]+>", "", url_cell)).strip()
+        ip = re.sub(r"<[^>]+>", "", ip_cell).strip() or None
+        port_str = re.sub(r"<[^>]+>", "", port_cell).strip()
+        if not raw_url:
+            continue
+        if not raw_url.startswith(("http://", "https://")):
+            raw_url = f"http://{raw_url}"
+
+        scheme, hostname, url_port = _parse_url_parts(raw_url)
+        try:
+            port = int(port_str) if port_str else (url_port if url_port is not None else (443 if scheme == "https" else 80))
+        except ValueError:
+            port = url_port if url_port is not None else (443 if scheme == "https" else 80)
+
+        url = f"{scheme}://{hostname}:{port}"
+        asset = FofaAsset(url=url, host=hostname, ip=ip, port=port, scheme=scheme)
+        key = asset.dedup_key
+        if key not in seen:
+            seen[key] = asset
+
+    return list(seen.values())
+
+
+def _extract_html_alert(html: str) -> tuple[str | None, str | None]:
+    """从 HTML 提取第一个 alert 提示，返回 (类型, 纯文本内容)。"""
+    m = _HTML_ALERT_RE.search(html)
+    if not m:
+        return None, None
+    kind = m.group(1)
+    content = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+    return kind, content
+
+
+def _detect_proxy_type() -> str:
+    """根据 FOFA_API 特征自动识别代理类型。
+
+    - shenxd（HTML 表格）：URL 含 fofa1.php / fofa2.php 等 .php 查询端点
+    - hacktwohub（JSON + fancypig）：function.php / /fofa-vip 等（默认）
+    """
+    api = config.get("FOFA_API", "").lower()
+    # shenxd 系列特征：fofaN.php（N 为数字）查询端点
+    if re.search(r'/fofa\d*\.php', api):
+        return "shenxd"
+    return "hacktwohub"
+
+
+def _query_shenxd(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
+    """通过 shenxd 代理（HTML 表格接口）查询。
+
+    协议：POST query=<FOFA语句>&fofa_ts=<数量>，返回 HTML 表格。
+    Cookie 失效时服务端返回 302（到登录页）。
+    """
+    from urllib.parse import urlencode
+    api_url = config.get("FOFA_API")
+    sess = _get_proxy_session()
+
+    max_rate_limit_retries = 3
+    body = urlencode({"query": query, "fofa_ts": str(size)})
+
+    for rate_attempt in range(max_rate_limit_retries + 1):
+        resp = sess.post(
+            api_url, data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded",
+                     "Referer": f"{_proxy_origin()}/fofa/fofa1.php"},
+            timeout=180, proxies=get_proxy(PROXY_ENABLED_FOFA),
+            allow_redirects=False,
+        )
+        text = resp.text or ""
+
+        # cookie 失效：302 重定向到登录页
+        if resp.is_redirect or resp.is_permanent_redirect:
+            loc = resp.headers.get("Location", "?")
+            raise RuntimeError(
+                f"FOFA 代理(shenxd) 会话失效（302 → {loc}），请更新 FOFA_PROXY_COOKIE（PHPSESSID + user_key）"
+            )
+
+        # 非 HTML 响应：异常
+        ctype = resp.headers.get("Content-Type", "")
+        if "html" not in ctype.lower() and text.strip() and not text.lstrip().startswith("<"):
+            snippet = text.strip().replace("\n", " ")[:120]
+            raise RuntimeError(
+                f"FOFA 代理(shenxd) 返回非 HTML（content-type={ctype}）| 响应片段: {snippet!r}"
+            )
+
+        resp.raise_for_status()
+
+        # 检查 alert 错误提示（alert-danger / alert-warning 表示查询失败）
+        kind, content = _extract_html_alert(text)
+        if kind in ("danger", "warning") and content:
+            # 频率限制类：尝试解析等待秒数重试
+            m = re.search(r'请等待\s*(\d+)\s*秒', content)
+            if m and rate_attempt < max_rate_limit_retries:
+                wait_sec = int(m.group(1))
+                logger.warning("FOFA 代理(shenxd) 频率限制，等待 %ds 后重试 (第 %d/%d 次)",
+                               wait_sec, rate_attempt + 1, max_rate_limit_retries)
+                time.sleep(wait_sec)
+                continue
+            raise RuntimeError(f"FOFA 代理(shenxd) 接口错误: {content[:200]}")
+
+        assets = _parse_html_table_results(text)
+        logger.info("FOFA 代理(shenxd) 查询: %s... → %d 条", query[:60], len(assets))
+        return assets
+
+    raise RuntimeError("FOFA 代理(shenxd) 接口错误: 频率限制重试次数耗尽")
+
+
 def _query_official(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
     """通过 FOFA 官方 API 查询，使用 API key 认证。
 
@@ -174,25 +419,76 @@ def _query_official(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
     return assets
 
 
-def _query_proxy(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
-    """通过代理接口查询，使用 Cookie 认证。"""
+def _post_query(query: str, size: int) -> tuple[requests.Response, str]:
+    """向代理发送一次查询请求，返回 (response, 状态)。
+
+    状态: "json" | "gate"(命中页面密码拦截页) | "redirect" | "empty" | "other"
+    """
     from urllib.parse import urlencode
-
-    body = urlencode({
-        "action": "fofa_cx",
-        "fofa_yf": query,
-        "fofa_ts": str(size),
-    })
-
+    body = urlencode({"action": "fofa_cx", "fofa_yf": query, "fofa_ts": str(size)})
     api_url = config.get("FOFA_API")
-    headers = _build_proxy_headers()
-    proxies = get_proxy(PROXY_ENABLED_FOFA)
+    sess = _get_proxy_session()
+    resp = sess.post(
+        api_url, data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
+        timeout=180, proxies=get_proxy(PROXY_ENABLED_FOFA),
+        allow_redirects=False,
+    )
+    text = resp.text or ""
+    ctype = resp.headers.get("Content-Type", "")
+    first_char = text.lstrip()[:1]
+    if "json" in ctype.lower() or first_char in "{[":
+        return resp, "json"
+    if _is_password_gate(text):
+        return resp, "gate"
+    if resp.is_redirect or resp.is_permanent_redirect:
+        return resp, "redirect"
+    if not text.strip():
+        return resp, "empty"
+    return resp, "other"
 
+
+def _query_proxy(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
+    """通过代理接口查询，自动维护会话授权。
+
+    会话策略：
+    - 复用进程级 Session（含 mk_encrypt_* 授权 Cookie），避免每次查询都重新登录
+    - 命中 fancypig 页面密码拦截页时，用 FOFA_PROXY_PAGEPWD 自动重新授权后重试一次
+    """
+    auth_retried = False
     max_rate_limit_retries = 3
     for rate_attempt in range(max_rate_limit_retries + 1):
-        resp = requests.post(
-            api_url, data=body, headers=headers, timeout=180, proxies=proxies,
-        )
+        resp, status = _post_query(query, size)
+        text = resp.text or ""
+
+        if status == "gate":
+            # 命中页面密码拦截页：尝试自动重新授权后重试（只授权一次，避免循环）
+            if not auth_retried:
+                auth_retried = True
+                logger.warning("FOFA 代理会话已失效（命中页面密码拦截），尝试重新授权...")
+                if _auth_proxy_session():
+                    continue  # 授权成功，重新查询
+                # 授权失败：给出明确错误
+                raise RuntimeError(
+                    "FOFA 代理会话失效且自动授权失败（检查 FOFA_PROXY_PAGEPWD 是否正确）"
+                )
+            raise RuntimeError(
+                "FOFA 代理重新授权后仍命中拦截页（页面密码可能已变更）"
+            )
+
+        if status != "json":
+            # 兜底：非 JSON 且非密码页，给出可定位原因
+            if status == "redirect":
+                reason = f"被重定向（location={resp.headers.get('Location', '?')}）"
+            elif status == "empty":
+                reason = "代理返回空响应（会话失效或被拦截）"
+            else:
+                title = re.search(r"<title>(.*?)</title>", text, re.I | re.S)
+                hint = f"（标题: {title.group(1).strip()[:40]}）" if title else ""
+                reason = f"代理返回非 JSON{hint}（content-type={resp.headers.get('Content-Type', '空')}）"
+            snippet = text.strip().replace("\n", " ")[:120]
+            raise RuntimeError(f"FOFA 代理接口异常: {reason} | 响应片段: {snippet!r}")
+
         resp.raise_for_status()
         result = resp.json()
 
@@ -226,6 +522,9 @@ def query_fofa(query: str, size: int = FOFA_SIZE, label: str = "") -> list[FofaA
     try:
         if _use_official_api():
             return _query_official(query, size)
+        # 代理接口：按 FOFA_API 特征自动选择协议（shenxd HTML 表格 / hacktwohub JSON）
+        if _detect_proxy_type() == "shenxd":
+            return _query_shenxd(query, size)
         return _query_proxy(query, size)
     except Exception as e:
         if label:

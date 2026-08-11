@@ -158,15 +158,31 @@ def extract_yaml_id(filepath: str) -> str | None:
     return None
 
 
-def extract_tags_from_yaml(filepath: str) -> str | None:
-    """从 Nuclei YAML 模板的 info.tags 字段提取 FOFA 查询语法。
+def _looks_like_fofa_query(tags: str) -> bool:
+    """快速判断 tags 值是 FOFA 查询语法还是系统指纹。
 
-    容错策略：PyYAML 解析 → 失败时用正则降级提取 tags 行。
+    FOFA 语法特征：包含 = 或 "（如 app="nginx"）
+    系统指纹特征：纯小写+连字符（如 bigant-im）
+    """
+    return "=" in tags or '"' in tags or "'" in tags
+
+
+def extract_tags_from_yaml(filepath: str) -> str | None:
+    """从 Nuclei YAML 模板提取 FOFA 查询语法。
+
+    新版逻辑：
+    1. 读取 info.tags（现为系统指纹）和 id
+    2. 如果 tags 仍为旧格式（含 = 或 " 等 FOFA 语法），兼容处理
+    3. 否则从 FOFA store 查询（按 template_id → fingerprint 顺序）
     """
     import yaml
+    from .fofa_store import get_fofa_by_template_id, get_fofa_by_fingerprint
 
     with open(filepath, encoding="utf-8") as f:
         content = f.read()
+
+    template_id = None
+    fingerprint = None
 
     # 1. 尝试 PyYAML 标准解析
     try:
@@ -175,29 +191,56 @@ def extract_tags_from_yaml(filepath: str) -> str | None:
         doc = None
 
     if isinstance(doc, dict):
+        template_id = doc.get("id")
+        if isinstance(template_id, str):
+            template_id = template_id.strip()
+
         info = doc.get("info", {})
         if isinstance(info, dict):
             tags = info.get("tags")
             if tags is not None:
                 if isinstance(tags, str):
-                    return _normalize_fofa_query(tags.strip())
-                if isinstance(tags, list):
-                    parts = []
+                    tags = tags.strip()
+                    # 旧格式兼容：tags 仍为 FOFA 语法
+                    if _looks_like_fofa_query(tags):
+                        return _normalize_fofa_query(tags)
+                    fingerprint = tags
+                elif isinstance(tags, list):
+                    # 列表格式 → 取第一个元素作为指纹
                     for t in tags:
                         s = str(t).strip()
-                        if not s:
-                            continue
-                        n = _normalize_fofa_query(s)
-                        if n:
-                            parts.append(n)
-                    return " || ".join(parts) if parts else None
+                        if s and not _looks_like_fofa_query(s):
+                            fingerprint = s
+                            break
 
-    # 2. PyYAML 失败或未提取到 tags → 降级：正则提取
-    # 先去掉可能的 markdown 代码块包裹
-    clean_content = _strip_markdown_fence(content) if doc is None else content
-    raw_tags = _extract_tags_by_regex(clean_content)
-    if raw_tags:
-        return _normalize_fofa_query(raw_tags)
+    # 2. PyYAML 失败或未提取到 tags → 正则降级
+    if fingerprint is None and template_id is None:
+        clean_content = _strip_markdown_fence(content) if doc is None else content
+        raw_tags = _extract_tags_by_regex(clean_content)
+        if raw_tags:
+            if _looks_like_fofa_query(raw_tags):
+                return _normalize_fofa_query(raw_tags)
+            fingerprint = raw_tags
+        raw_id = extract_yaml_id(filepath)
+        if raw_id and template_id is None:
+            template_id = raw_id
+
+    # 3. 指纹模式：从 FOFA store 查询
+    #    store 里的查询也过一遍 _normalize_fofa_query 清洗（HTML 标签、
+    #    转义引号、== 等），防止历史脏数据直接打到 FOFA 报语法错误
+    if template_id:
+        fofa = get_fofa_by_template_id(template_id)
+        if fofa:
+            normalized = _normalize_fofa_query(fofa)
+            if normalized:
+                return normalized
+
+    if fingerprint:
+        fofa = get_fofa_by_fingerprint(fingerprint)
+        if fofa:
+            normalized = _normalize_fofa_query(fofa)
+            if normalized:
+                return normalized
 
     return None
 
@@ -219,6 +262,53 @@ _TAG_LIST_RE = re.compile(r'^[a-zA-Z0-9\-_.]+(\s*,\s*[a-zA-Z0-9\-_.]+)*$')
 _QUOTED_RE = re.compile(r'^["\'].*["\']$')
 
 
+def _escape_semicolons_in_field_values(query: str) -> str:
+    """将 FOFA 字段值内的 ; 替换为 %3B，防止 FOFA 误解析为子查询分隔符。
+
+    正确处理值内的转义引号 (\")，不会提前截断。
+    """
+    def _replace(m: re.Match) -> str:
+        field = m.group(1)
+        quote = m.group(2)
+        value = m.group(3).replace(";", "%3B")
+        return f'{field}={quote}{value}{quote}'
+
+    # 匹配 field="value" 或 field='value'，正确处理值内的 \"
+    # (?:(?!\2|\\\2).|\\.)*  = 非闭合引号字符 或 转义序列
+    return re.sub(
+        r'(body|title|header|cert|domain|host|app|banner|protocol|server'
+        r'|product|icp|org)'
+        r'\s*=\s*'
+        r'(["\'])'
+        r'((?:(?!\2|\\\2).|\\.)*)'
+        r'\2',
+        _replace,
+        query,
+        flags=re.IGNORECASE,
+    )
+
+
+def _sanitize_fofa_query(query: str) -> str:
+    """清洗 FOFA 查询中的常见脏数据（从网页复制粘贴混入的）。
+
+    - HTML 标签污染（<font>/<span> 等富文本）→ 剥离标签
+    - 内嵌转义引号 \\" / \\' → 转为单引号 '（FOFA 不支持反斜杠转义，
+      body="...\\"x" 会让引号提前闭合，破坏语法）
+
+    在 _normalize_fofa_query 最前面调用，确保所有来源（模板 tags、
+    FOFA store、手动输入）的查询都经过清洗。
+    """
+    if not query:
+        return query
+    # 1. 剥离 HTML 标签（<font style="...">, </font>, <span> 等）
+    if "<" in query and ">" in query:
+        query = re.sub(r"<[^>]+>", "", query).strip()
+    # 2. 转义引号 → 单引号（FOFA 值内嵌套用单引号合法）
+    if '\\"' in query or "\\'" in query:
+        query = query.replace('\\"', "'").replace("\\'", "'")
+    return query
+
+
 def _normalize_fofa_query(tags: str) -> str | None:
     """将 tags 值标准化为合法的 FOFA 查询语法。
 
@@ -237,6 +327,11 @@ def _normalize_fofa_query(tags: str) -> str | None:
     if tags in ('""', "''", "暂无", "无", "null", "NULL", "暂无FOFA"):
         return None
 
+    # 清洗脏数据（HTML 标签、转义引号）—— 所有查询统一过这道防线
+    tags = _sanitize_fofa_query(tags)
+    if not tags:
+        return None
+
     # 修正常见 FOFA 语法错误：== → =
     _DOUBLE_EQ_RE = re.compile(
         r'(body|title|header|cert|domain|host|ip|port|protocol|server'
@@ -250,7 +345,8 @@ def _normalize_fofa_query(tags: str) -> str | None:
 
     # 已包含 FOFA 字段操作符，是合法查询
     if _FOFA_FIELD_RE.search(tags):
-        return tags
+        # 转义字段值内的 ; 防止 FOFA 误解析为子查询分隔符
+        return _escape_semicolons_in_field_values(tags)
 
     # 完整引号包裹的搜索字符串
     if _QUOTED_RE.match(tags):

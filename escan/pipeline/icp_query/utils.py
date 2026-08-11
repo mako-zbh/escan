@@ -26,14 +26,18 @@ def is_valid_url(url):
     return re.match(regex, url) is not None
 
 
-def get_resource_path(relative_path):
-    """获取打包后的可执行文件中的资源文件路径"""
-    if getattr(sys, 'frozen', False):  # 如果是打包后的程序
-        app_path = os.path.dirname(sys.executable)
-    else:
-        app_path = os.path.dirname(os.path.abspath(__file__))
+def get_project_root():
+    """获取项目根目录（开发时为仓库根；打包后为可执行文件目录）"""
+    if getattr(sys, 'frozen', False):  # 打包后的程序
+        return os.path.dirname(sys.executable)
+    # icp_query/*.py -> 上溯到 escan/pipeline/icp_query（作为本地根）
+    here = os.path.dirname(os.path.abspath(__file__))
+    return here
 
-    return os.path.join(app_path, relative_path)
+
+def get_resource_path(relative_path):
+    """获取资源文件路径（config.yml 等相对于 icp_query 目录）"""
+    return os.path.join(get_project_root(), relative_path)
 
 
 def is_public_ipv6(ipv6):

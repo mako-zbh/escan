@@ -205,6 +205,59 @@ def _inject_tags(yaml_content: str, fofa_query: str | None) -> str:
     )
 
 
+def _extract_fingerprint_from_yaml(yaml_content: str, fallback: str) -> str:
+    """从 AI 生成的 YAML 中提取系统指纹（info.tags）。
+
+    读取 info.tags 字段：
+    - 若为空或 FOFA 语法（含 =/"），则从 fallback 推导
+    - 若为逗号分隔的多标签（如 bigant,file-upload,rce），取第一个作为指纹
+    - 否则直接使用
+    """
+    from ..utils.fofa_store import derive_fingerprint_from_id
+
+    match = re.search(r'^(\s*)tags\s*:\s*(.+)', yaml_content, re.MULTILINE)
+    if not match:
+        return derive_fingerprint_from_id(fallback)
+
+    raw = match.group(2).strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+        raw = raw[1:-1]
+
+    if not raw:
+        return derive_fingerprint_from_id(fallback)
+
+    if '=' in raw or '"' in raw or "'" in raw:
+        return derive_fingerprint_from_id(fallback)
+
+    if ',' in raw:
+        first = raw.split(',')[0].strip()
+        if first:
+            return first
+
+    return raw.strip()
+
+
+def _inject_fingerprint(yaml_content: str, fingerprint: str) -> str:
+    """将 YAML 中的 tags 字段替换为系统指纹。"""
+    tags_line = f"tags: {fingerprint}"
+    result = re.sub(
+        r'^(\s*)tags\s*:\s*.*$',
+        rf'\1{tags_line}',
+        yaml_content,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if result == yaml_content:
+        result = re.sub(
+            r'^(\s*info:\s*\n)',
+            rf'\1\g<1>  {tags_line}\n',
+            yaml_content,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    return result
+
+
 def convert_one(
     md_path: str,
     output_dir: str = POC_DIR,
@@ -263,7 +316,11 @@ def convert_one(
         # 构建消息并调用 API
         messages = build_messages(md_content, md_dir, use_vision)
         response = call_deepseek(messages)
-        yaml_content = _inject_tags(extract_yaml(response), fofa_query)
+        raw_yaml = extract_yaml(response)
+
+        # 提取系统指纹并写入 YAML tags
+        fingerprint = _extract_fingerprint_from_yaml(raw_yaml, basename)
+        yaml_content = _inject_fingerprint(raw_yaml, fingerprint)
 
         # 提取 id 作为文件名
         template_id = extract_id(yaml_content, basename)
@@ -272,12 +329,33 @@ def convert_one(
 
         # 校验并在失败时重试
         def regenerate(error_msg: str) -> str:
+            # 根据错误类型给出指向性修复提示
+            hint = ""
+            err_lower = error_msg.lower()
+            if "field info already set" in err_lower:
+                hint = "\n修复提示：YAML 中出现了两个 info: 键，请合并成一个 info 块。"
+            elif "max-time" in err_lower:
+                hint = "\n修复提示：nuclei 不支持 max-time 字段，超时检测请使用 dsl matcher 的 duration 变量。"
+            elif "invalid matcher" in err_lower or "invalid attack" in err_lower:
+                hint = "\n修复提示：使用了不存在的 matcher/attack 类型（如 oob/xxe-oob/websocket），请改用标准类型。"
+            elif "unknown escape" in err_lower or "escape character" in err_lower:
+                hint = "\n修复提示：双引号字符串中的正则反斜杠需要双重转义，或改用单引号字符串。"
+            elif "did not find expected" in err_lower or "mapping values" in err_lower:
+                hint = "\n修复提示：YAML 语法错误，检查缩进、列表格式、header 值引号包裹。"
+            elif "field" in err_lower and "not found" in err_lower:
+                hint = "\n修复提示：使用了 nuclei 不存在的字段，请移除该字段或改用标准字段。"
             messages.append({
                 "role": "user",
-                "content": f"上一次生成的 YAML 校验失败：{error_msg}\n请修正后重新生成完整的 YAML。",
+                "content": (
+                    f"上一次生成的 YAML 校验失败。\n\n"
+                    f"完整错误信息：\n{error_msg}\n\n"
+                    f"请修正后重新生成完整的 YAML 模板。{hint}"
+                ),
             })
             new_response = call_deepseek(messages)
-            return _inject_tags(extract_yaml(new_response), fofa_query)
+            new_raw = extract_yaml(new_response)
+            fp = _extract_fingerprint_from_yaml(new_raw, basename)
+            return _inject_fingerprint(new_raw, fp)
 
         final_yaml = validate_and_retry(yaml_content, output_path, regenerate)
         if final_yaml is None:
@@ -285,6 +363,16 @@ def convert_one(
             result["error"] = f"YAML 校验失败，原始内容已保存至 {failed_path}"
             logger.error(result["error"])
             return result
+
+        # 校验通过后，将 FOFA 查询写入 FOFA store
+        final_id = extract_id(final_yaml, basename)
+        final_fp = _extract_fingerprint_from_yaml(final_yaml, basename)
+        from ..utils.fofa_store import add_entry as _add_fofa_entry
+        try:
+            _add_fofa_entry(final_id, final_fp, fofa_query)
+            logger.debug("已写入 FOFA store: %s", final_id)
+        except Exception as _fofa_err:
+            logger.warning("写入 FOFA store 失败: %s", _fofa_err, exc_info=True)
 
         # 原子写入：先写临时文件，再 rename（线程安全）
         tmp_path = output_path + ".tmp"

@@ -354,15 +354,6 @@ tr.clickable { cursor: pointer; }
   to { transform: translateX(0); opacity: 1; }
 }
 
-/* === Config Editor === */
-.config-editor {
-  width: 100%;
-  min-height: 400px;
-  font-family: var(--mono);
-  font-size: 13px;
-  resize: vertical;
-}
-
 /* === Cleanup old Vite defaults === */
 #root {
   width: 100%;

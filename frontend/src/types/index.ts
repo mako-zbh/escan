@@ -169,13 +169,6 @@ export interface ICPQueryResponse {
   search: string;
 }
 
-export interface ConfigData {
-  path: string;
-  content: string;
-  source?: string;
-  redacted?: boolean;
-}
-
 // Proxy Pool
 export interface ProxyStatusItem {
   url: string;

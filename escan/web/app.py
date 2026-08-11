@@ -35,10 +35,10 @@ def _mount_frontend(app: FastAPI) -> None:
     if not _FRONTEND_DIST.is_dir():
         return
 
-    # 子目录静态文件挂载（避免 mount("/") 干扰 API 路由）
+    # 子目录静态文件挂载（只挂载包含文件的目录，避免空目录占用路由）
     for subdir in ["assets", "css", "js"]:
         p = _FRONTEND_DIST / subdir
-        if p.is_dir():
+        if p.is_dir() and any(p.iterdir()):
             app.mount(f"/{subdir}", StaticFiles(directory=str(p)), name=f"fe_{subdir}")
 
     # 根路径 → index.html
@@ -74,8 +74,10 @@ def _run_startup_tasks() -> None:
                 migrate(cur)
                 # 2) 清理上次进程崩溃遗留的 running 任务
                 reap_stale_tasks(cur)
-        # 3) 启动时立即执行一次数据治理（清理过期缓存/旧日志/刷新物化视图）
-        run_maintenance(retain_log_days=_SCAN_LOG_RETAIN_DAYS)
+                # 3) 启动时立即执行一次数据治理
+                run_maintenance(retain_log_days=_SCAN_LOG_RETAIN_DAYS)
+            else:
+                logger.info("数据库不可用，启动任务跳过（服务正常运行，仅限无 DB 模式）")
     except Exception as e:
         logger.warning("启动任务执行失败（不阻断服务）: %s", e)
 
@@ -94,7 +96,11 @@ def _maintenance_loop(stop_event: threading.Event) -> None:
 async def lifespan(app: FastAPI):
     """应用生命周期：启动时迁移 DB + 清理僵死任务 + 启动后台数据治理。"""
     global _maintenance_stop, _maintenance_thread
-    _run_startup_tasks()
+
+    # 启动任务（DB 迁移、数据治理）放到后台线程执行，不阻塞 HTTP 请求
+    threading.Thread(
+        target=_run_startup_tasks, daemon=True, name="escan-startup",
+    ).start()
 
     # 启动后台数据治理线程（daemon，服务退出时自动结束）
     _maintenance_stop = threading.Event()

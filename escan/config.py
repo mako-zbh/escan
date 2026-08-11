@@ -21,7 +21,6 @@ _env_file_mtimes: dict[str, float] = {}
 # stat 缓存：避免热路径每次 config.get() 都 stat 文件
 _RELOAD_CHECK_INTERVAL = 3.0  # 秒
 _last_check_ts: float = 0.0
-_last_check_result: bool = False
 _check_lock = threading.Lock()
 
 
@@ -62,7 +61,7 @@ def _check_reload() -> bool:
     Returns:
         True 表示发生了重载。
     """
-    global _env_file_mtimes, _last_check_ts, _last_check_result
+    global _env_file_mtimes, _last_check_ts
 
     now = time.monotonic()
     with _check_lock:
@@ -78,12 +77,8 @@ def _check_reload() -> bool:
         mtime = env_file.stat().st_mtime
         if _env_file_mtimes.get(name) != mtime:
             _load_dotenv(overwrite=True)
-            with _check_lock:
-                _last_check_result = True
             return True
 
-    with _check_lock:
-        _last_check_result = False
     return False
 
 
@@ -137,6 +132,8 @@ FOFA_KEY = _env("FOFA_KEY")
 FOFA_API = _env("FOFA_API")
 FOFA_OFFICIAL_API = _env("FOFA_OFFICIAL_API", "https://fofa.info/api/v1/search/all")
 FOFA_PROXY_COOKIE = _env("FOFA_PROXY_COOKIE")
+# FOFA 代理站页面密码（fancypig 页面加密）：会话失效时用其自动重新授权
+FOFA_PROXY_PAGEPWD = _env("FOFA_PROXY_PAGEPWD")
 FOFA_SIZE = getint("FOFA_SIZE", "100")
 
 # --- Hunter（奇安信鹰图）---
@@ -155,6 +152,10 @@ OUTPUT_DIR = str(ROOT_DIR / "output")
 AIZHAN_COOKIE = _env("AIZHAN_COOKIE")
 ICP_THREADS = getint("ICP_THREADS", "2")
 ICP_DELAY = getfloat("ICP_DELAY", "5.0")
+
+# --- Hunter ---
+HUNTER_DELAY = getfloat("HUNTER_DELAY", "3.0")
+HUNTER_RETRY_DELAY = getfloat("HUNTER_RETRY_DELAY", "10.0")
 
 # --- DeepSeek Agent ---
 DEEPSEEK_API_KEY = _env("DEEPSEEK_API_KEY")

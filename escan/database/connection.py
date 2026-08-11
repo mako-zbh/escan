@@ -56,6 +56,7 @@ def _ensure_pool() -> ThreadedConnectionPool | None:
             minconn=2, maxconn=20,
             host=DB_HOST, port=DB_PORT,
             dbname=DB_NAME, user=DB_USER,
+            connect_timeout=5,
         )
         if DB_PASSWORD:
             kwargs["password"] = DB_PASSWORD
@@ -125,6 +126,6 @@ def get_cursor(autocommit: bool = False):
         # 拿到 autocommit=True 的连接时，rollback() 会失效、事务边界被破坏
         try:
             conn.autocommit = False
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("归还连接时复位 autocommit 失败: %s", e)
         put_connection(conn)

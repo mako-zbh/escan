@@ -23,8 +23,9 @@ MATCH_CVE = 1       # L1
 MATCH_FOFA_PATH = 2  # L2
 MATCH_FOFA = 3       # L3
 MATCH_TITLE = 4      # L4 (仅警告)
+MATCH_TITLE_HIGH = 5  # L5 (标题相似度 ≥95%，跳过)
 
-LEVEL_NAMES = {1: "L1-CVE", 2: "L2-FOFA+Path", 3: "L3-FOFA", 4: "L4-Title"}
+LEVEL_NAMES = {1: "L1-CVE", 2: "L2-FOFA+Path", 3: "L3-FOFA", 4: "L4-Title", 5: "L5-Title-High"}
 
 
 def _clean_quotes(s: str) -> str:
@@ -38,17 +39,20 @@ def _clean_quotes(s: str) -> str:
 class DedupIndex:
     """现有 YAML 模板的查重索引。优先从数据库加载，数据库不可用时回退到文件扫描。"""
 
-    def __init__(self, poc_dir: str = POC_DIR):
+    def __init__(self, poc_dir: str = POC_DIR, force_files: bool = False):
         self._poc_dir = poc_dir
         self.by_id: dict[str, dict] = {}
         self.by_cve: dict[str, list[str]] = {}
         self.by_fofa: dict[str, list[str]] = {}
         self.by_path: dict[str, list[str]] = {}
-        self._build(poc_dir)
+        self._build(poc_dir, force_files=force_files)
 
-    def _build(self, poc_dir: str) -> None:
-        """构建索引：优先从数据库加载，否则扫描 YAML 文件。"""
-        if self._load_from_db():
+    def _build(self, poc_dir: str, force_files: bool = False) -> None:
+        """构建索引：优先从数据库加载，否则扫描 YAML 文件。
+        
+        当 force_files=True 时，始终从文件扫描并同步到 DB。
+        """
+        if not force_files and self._load_from_db():
             logger.info(
                 "Dedup 索引 (DB): %d 模板, %d CVE, %d FOFA, %d Path",
                 len(self.by_id), len(self.by_cve),
@@ -112,13 +116,35 @@ class DedupIndex:
         if not poc_path.is_dir():
             return
 
-        entries = []
+        # 预加载 FOFA store，构建 template_id/fingerprint → fofa_query 反向表
+        from ..utils.fofa_store import load as _load_fofa_store
+        fofa_by_tid: dict[str, str] = {}
+        fofa_by_fp: dict[str, str] = {}
+        try:
+            for e in _load_fofa_store():
+                fofa = (e.get("fofa") or "").strip()
+                tid = (e.get("template_id") or "").strip()
+                fp = (e.get("fingerprint") or "").strip()
+                if fofa and tid:
+                    fofa_by_tid[tid] = fofa
+                if fofa and fp:
+                    fofa_by_fp.setdefault(fp, fofa)
+        except Exception:
+            pass
+
+        entries_by_id: dict[str, dict] = {}
         for yaml_file in sorted(poc_path.glob("*.yaml")):
             if yaml_file.stat().st_size < 50:
                 continue
-            entry = self._index_one(yaml_file)
+            entry = self._index_one(yaml_file, fofa_by_tid, fofa_by_fp)
             if entry:
-                entries.append(entry)
+                tid = entry["id"]
+                if tid in entries_by_id:
+                    # 重复 id：保留第一个（文件名字典序更短/合理的）
+                    logger.debug("Duplicate template id in index: %s (keeping first)", tid)
+                    continue
+                entries_by_id[tid] = entry
+        entries = list(entries_by_id.values())
 
         logger.info(
             "Dedup 索引 (文件): %d 模板, %d CVE, %d FOFA, %d Path",
@@ -141,7 +167,7 @@ class DedupIndex:
             # 先确保 poc_templates 有记录（FK 约束）
             for e in entries:
                 upsert_poc_template(cur, {
-                    "template_id": e["id"],
+                    "id": e["id"],
                     "name": e["name"],
                     "severity": e.get("severity"),
                     "tags": e.get("tags"),
@@ -149,7 +175,9 @@ class DedupIndex:
             count = rebuild_dedup_index(cur, entries)
             logger.info("Dedup 索引同步至 DB: %d 条", count)
 
-    def _index_one(self, filepath: Path) -> dict | None:
+    def _index_one(self, filepath: Path,
+                   fofa_by_tid: dict[str, str] | None = None,
+                   fofa_by_fp: dict[str, str] | None = None) -> dict | None:
         """索引单个 YAML 文件。"""
         try:
             text = filepath.read_text(encoding="utf-8")
@@ -171,7 +199,22 @@ class DedupIndex:
         method_clean = method.upper()
         path_clean = path.strip('"').strip("'")
 
-        fofa_hash = _hash(tags_clean) if tags_clean else ""
+        # 优先从 fofa_queries.yaml 查找真实 FOFA 查询语句来哈希，
+        # 使 hash 与 check_dedup 中 MD 文档 FOFA 章节的 hash 一致
+        fofa_query = None
+        if fofa_by_tid and tid:
+            fofa_query = fofa_by_tid.get(tid)
+        if not fofa_query and fofa_by_fp and tags_clean:
+            fofa_query = fofa_by_fp.get(tags_clean)
+
+        if fofa_query:
+            fofa_hash = _hash(fofa_query)
+        elif tags_clean and ('=' in tags_clean or '"' in tags_clean or "'" in tags_clean):
+            # 旧格式兼容：tags 本身就是 FOFA 查询语句
+            fofa_hash = _hash(tags_clean)
+        else:
+            # 新格式：tags 是纯指纹，无 FOFA 数据可用
+            fofa_hash = ""
         path_key = f"{method_clean}:{path_clean}" if method_clean and path_clean else ""
         path_hash = _hash(path_key) if path_key else ""
 
@@ -243,6 +286,10 @@ def _parse_md_features(md_content: str) -> dict:
             if m:
                 method = m.group(1).upper()
                 path = m.group(2)
+                # 清洗 markdown/HTML 残留，使路径与 YAML 模板一致
+                path = re.sub(r'<br\s*/?>', '', path, flags=re.IGNORECASE)
+                path = path.replace(r'\_', '_').replace(r'\|', '|').replace(r'\*', '*')
+                path = path.replace(r'\<', '<').replace(r'\>', '>')
                 break
 
     return {
@@ -307,14 +354,16 @@ def check_dedup(md_content: str, index: DedupIndex) -> dict:
     if feats["fofa"]:
         tag_hash = _hash(feats["fofa"])
         if tag_hash in index.by_fofa:
-            tid = index.by_fofa[tag_hash][0]
+            tid_list = index.by_fofa[tag_hash]
+            tid = tid_list[0]
             entry = index.by_id[tid]
             result.update(
                 level=MATCH_FOFA,
                 level_name=LEVEL_NAMES[MATCH_FOFA],
                 matched_id=tid,
                 matched_file=entry["file"],
-                reason=f"FOFA 一致: {feats['fofa'][:60]} → {tid}",
+                reason=f"FOFA 一致: {feats['fofa'][:60]} → {tid}{' (共享FOFA，'+str(len(tid_list))+'个模板)' if len(tid_list) > 1 else ''}",
+                fofa_shared=len(tid_list) > 1,
             )
             return result
 
@@ -328,6 +377,16 @@ def check_dedup(md_content: str, index: DedupIndex) -> dict:
                 best_score = score
                 best_tid = tid
 
+        if best_score > 0.90:
+            entry = index.by_id[best_tid]
+            result.update(
+                level=MATCH_TITLE_HIGH,
+                level_name=LEVEL_NAMES[MATCH_TITLE_HIGH],
+                matched_id=best_tid,
+                matched_file=entry["file"],
+                reason=f"标题相似度 {best_score:.0%}: '{feats['title'][:40]}' ≈ '{entry['name'][:40]}' → {best_tid}",
+            )
+            return result
         if best_score > 0.8:
             entry = index.by_id[best_tid]
             result.update(
@@ -343,8 +402,8 @@ def check_dedup(md_content: str, index: DedupIndex) -> dict:
 
 
 def should_skip(match_result: dict) -> bool:
-    """根据匹配级别判断是否应跳过生成。L1-L3 跳过，L4 仅警告。"""
-    return match_result["level"] in (MATCH_CVE, MATCH_FOFA_PATH, MATCH_FOFA)
+    """根据匹配级别判断是否应跳过生成。L1-L3/L5 跳过，L4 仅警告。"""
+    return match_result["level"] in (MATCH_CVE, MATCH_FOFA_PATH, MATCH_FOFA, MATCH_TITLE_HIGH)
 
 
 def check_file(md_path: str, index: DedupIndex) -> dict:

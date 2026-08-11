@@ -9,6 +9,79 @@ from ..utils.network import find_nuclei
 
 logger = get_logger("agent.validator")
 
+# --- YAML 前置修复（AI 常见生成错误） ---
+
+_PREPROCESS_PATTERNS = [
+    # 1. 重复的 info: 键（相邻）
+    (r'^info:\ninfo:', 'info:'),
+    # 2. 重复的 info: 键（中间有空白行）
+    (r'^info:\n\ninfo:', 'info:'),
+    # 3. 未闭合的 code fence（token 截断导致缺少结尾 ```)
+    (r'^```ya?ml\s*\n', ''),
+]
+
+# 双引号字符串中的非法 YAML 转义
+_INVALID_ESCAPE_RE = re.compile(r'\\([^\\"nrtbf/])')
+
+
+def _preprocess_yaml(yaml_content: str) -> tuple[str, list[str]]:
+    """修复 AI 常见的 YAML 生成错误，在 nuclei 校验前调用。"""
+    fixed = yaml_content
+    log: list[str] = []
+
+    for pattern, replacement in _PREPROCESS_PATTERNS:
+        new = re.sub(pattern, replacement, fixed, flags=re.MULTILINE)
+        if new != fixed:
+            log.append("dup-info-or-fence")
+            fixed = new
+
+    # 修复双引号字符串中的非法 YAML 转义
+    if re.search(r'\\[^\\"nrtbf/\s]', fixed):
+        old = fixed
+        fixed = _INVALID_ESCAPE_RE.sub(lambda m: '\\\\' + m.group(1), fixed)
+        if fixed != old:
+            log.append("invalid-escape")
+
+    # 修复 words 列表中 - "key":value 的歧义
+    fixed = re.sub(
+        r'^( +- )"([^"]*)"(:\s*\S+)',
+        r"\1'\"\2\"\3'",
+        fixed,
+        flags=re.MULTILINE,
+    )
+
+    # 修复 header 值中未引号包裹的含冒号/逗号的值
+    fixed = re.sub(
+        r'^( +)([\w-]+): (Cookie|UserCookie|X-\S*): (.*)$',
+        r"\1\2: '\3: \4'",
+        fixed,
+        flags=re.MULTILINE,
+    )
+
+    # 修复因合并双 info: 导致的重复 tags:/name:/author: 等字段
+    if "dup-info-or-fence" in log or fixed != yaml_content:
+        for field in ("tags:", "name:", "author:", "severity:", "description:", "reference:"):
+            first_pos = fixed.find(field)
+            if first_pos < 0:
+                continue
+            rest = fixed[first_pos + len(field):]
+            # 匹配换行后、最多6个空格的同一 field（支持 2/4 空格缩进）
+            m = re.search(r'\n {2,6}' + re.escape(field), rest)
+            if m:
+                second_start = first_pos + len(field) + m.start()
+                line_end = rest.find('\n', m.start() + 1)
+                if line_end < 0:
+                    line_end = len(rest)
+                second_end = first_pos + len(field) + line_end
+                fixed = fixed[:second_start] + fixed[second_end:]
+                log.append(f"rm-dup-{field.strip(':')}")
+
+    if log:
+        logger.debug("YAML preprocess: %s", "; ".join(log))
+
+    return fixed, log
+
+
 # nuclei 启动时会在 stderr 输出 banner（ASCII art + 版本号），校验错误需要过滤掉
 _NUCLEI_BANNER_PATTERNS = [
     r"^\s*__\s+_\s*$",
@@ -23,11 +96,15 @@ _NUCLEI_BANNER_PATTERNS = [
 
 def _clean_error(stderr: str, stdout: str) -> str:
     """从 nuclei 输出中提取真正的校验错误，过滤掉 banner 和日志噪音。"""
-    lines = (stderr + stdout).split("\n")
+    combined = (stderr + stdout)
+    # 统一去 ANSI: CSI SGR + OSC 序列 + 残留转义前缀
+    combined = re.sub(r"\x1b\[[0-9;]*m", "", combined)
+    combined = re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\\\)?", "", combined)
+    combined = re.sub(r"\x1b[>=]\s*", "", combined)
+
     error_lines = []
-    for line in lines:
-        # 去掉 ANSI 转义码
-        clean = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+    for line in combined.split("\n"):
+        clean = line.strip()
         if not clean:
             continue
         if any(re.match(p, clean) for p in _NUCLEI_BANNER_PATTERNS):
@@ -36,8 +113,14 @@ def _clean_error(stderr: str, stdout: str) -> str:
             continue
         if re.match(r"^\[(VER|INF|WRN|DBG)\]\s", clean):
             continue
+        # 跳过 [FTL] 汇总行（具体错误在 [ERR] 行）
+        if re.match(r"^\[1;31mFTL|^\[FTL\]\s*Could not validate", clean):
+            continue
+        # 去掉 [ERR] 前缀保留错误文本
+        clean = re.sub(r"^\[(?:1;31m)?ERR\]\s*", "", clean)
         error_lines.append(clean)
-    return "\n".join(error_lines) if error_lines else (stderr or stdout)
+
+    return "\n".join(error_lines) if error_lines else (stderr or stdout).strip()
 
 
 def validate_yaml(filepath: str) -> tuple[bool, str]:
@@ -94,6 +177,12 @@ def validate_and_retry(
         f.write(yaml_content + "\n")
 
     for attempt in range(max_attempts + 1):
+        # 前置修复 AI 常见错误再校验
+        yaml_content, pre_log = _preprocess_yaml(yaml_content)
+        if pre_log:
+            with open(output_path, "w", encoding="utf-8") as f:
+                f.write(yaml_content + "\n")
+
         is_valid, error = validate_yaml(output_path)
         if is_valid:
             logger.info("YAML 校验通过: %s", os.path.basename(output_path))
@@ -110,6 +199,9 @@ def validate_and_retry(
             logger.info("重新调用 DeepSeek 生成...")
             try:
                 yaml_content = regenerate_fn(error)
+                # 将重新生成的内容写回文件，供下一次校验使用
+                with open(output_path, "w", encoding="utf-8") as f:
+                    f.write(yaml_content + "\n")
             except Exception as e:
                 logger.error("重新生成失败: %s", e)
         else:

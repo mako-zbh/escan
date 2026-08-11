@@ -29,9 +29,6 @@ export default function Layout() {
           <NavLink to="/proxy" className={({ isActive }) => isActive ? styles.active : ''}>
             代理池
           </NavLink>
-          <NavLink to="/config" className={({ isActive }) => isActive ? styles.active : ''}>
-            配置
-          </NavLink>
         </nav>
         <div style={{ marginTop: 'auto', padding: '12px 20px' }}>
           <button

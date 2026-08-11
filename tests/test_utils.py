@@ -67,3 +67,35 @@ class TestExtractTagsFromYaml:
         f.write_text("id: test\ninfo:\n  name: test\n")
         result = extract_tags_from_yaml(str(f))
         assert result is None
+
+    def test_fingerprint_tags_with_fofa_store(self, tmp_path):
+        """指纹格式：通过 FOFA store 查询。"""
+        import os
+        os.environ["FOFA_STORE_PATH"] = str(tmp_path / "fofa_test.yaml")
+        import importlib
+        import escan.utils.fofa_store
+        importlib.reload(escan.utils.fofa_store)
+        from escan.utils.fofa_store import add_entry
+        add_entry("test-template", "test-app", 'body="hello world"')
+        f = tmp_path / "test.yaml"
+        f.write_text("id: test-template\ninfo:\n  name: test\n  tags: test-app\n")
+        result = extract_tags_from_yaml(str(f))
+        assert result == 'body="hello world"', f"Got: {result}"
+        del os.environ["FOFA_STORE_PATH"]
+        importlib.reload(escan.utils.fofa_store)
+
+    def test_fingerprint_comma_tags_with_fofa_store(self, tmp_path):
+        """逗号分隔多标签格式：取第一个作为指纹查询。"""
+        import os
+        os.environ["FOFA_STORE_PATH"] = str(tmp_path / "fofa_test.yaml")
+        import importlib
+        import escan.utils.fofa_store
+        importlib.reload(escan.utils.fofa_store)
+        from escan.utils.fofa_store import add_entry
+        add_entry("test-vuln", "test-product", 'app="TestProduct"')
+        f = tmp_path / "test.yaml"
+        f.write_text("id: test-vuln\ninfo:\n  name: test\n  tags: test-product,rce,file-upload\n")
+        result = extract_tags_from_yaml(str(f))
+        assert result == 'app="TestProduct"', f"Got: {result}"
+        del os.environ["FOFA_STORE_PATH"]
+        importlib.reload(escan.utils.fofa_store)

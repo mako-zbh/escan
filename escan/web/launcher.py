@@ -13,6 +13,9 @@ import time
 from pathlib import Path
 
 from ..config import ROOT_DIR
+from ..logging_config import get_logger
+
+logger = get_logger("web.launcher")
 
 _FRONTEND_DIR = ROOT_DIR / "frontend"
 
@@ -55,25 +58,39 @@ def launch():
     procs["api"] = api
 
     # 前端 — Vite dev server
-    if (_FRONTEND_DIR / "node_modules").is_dir():
-        fe = subprocess.Popen(
-            ["npm", "run", "dev"],
-            cwd=str(_FRONTEND_DIR),
-            stdout=sys.stdout, stderr=sys.stderr,
-            env=env,
+    node_modules_dir = _FRONTEND_DIR / "node_modules"
+    if node_modules_dir.is_dir():
+        try:
+            fe = subprocess.Popen(
+                ["npm", "run", "dev"],
+                cwd=str(_FRONTEND_DIR),
+                stdout=sys.stdout, stderr=sys.stderr,
+                env=env,
+            )
+            procs["frontend"] = fe
+        except FileNotFoundError:
+            logger.warning("npm 命令未找到，前端 Vite 开发服务器无法启动")
+        except Exception as e:
+            logger.warning("前端 Vite 开发服务器启动失败: %s", e)
+    elif not (_FRONTEND_DIR / "dist").is_dir():
+        # node_modules 和 dist 都不存在 — 前端完全不可用
+        logger.warning(
+            "前端依赖未安装，请执行:\n"
+            "  cd frontend && npm install && npm run build"
         )
-        procs["frontend"] = fe
 
     print()
     print("  eScan v2.0")
 
-    # 如果已有前端构建产物，单端口模式；否则需要 Vite 开发服务器
-    if (_FRONTEND_DIR / "dist").is_dir():
-        print(f"  访问地址: http://localhost:5050")
+    has_dist = (_FRONTEND_DIR / "dist").is_dir()
+    has_fe = procs.get("frontend")
+
+    if has_dist:
+        print(f"  访问地址: http://localhost:5050  （单端口模式，前端内置）")
     else:
         print(f"  API 文档:  http://localhost:5050/api/docs")
-    if procs.get("frontend"):
-        print(f"  Dashboard: http://localhost:5173")
+    if has_fe:
+        print(f"  Vite Dev:  http://localhost:5173  （热更新开发服务器）")
     print()
 
     # 监控子进程

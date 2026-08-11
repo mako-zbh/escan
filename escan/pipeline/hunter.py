@@ -15,6 +15,7 @@ from ..config import (
     HUNTER_API_KEY, HUNTER_API, HUNTER_SIZE,
     HUNTER_PROXY_API, HUNTER_PROXY_COOKIE,
     PROXY_ENABLED_HUNTER,
+    HUNTER_DELAY, HUNTER_RETRY_DELAY,
 )
 from ..logging_config import get_logger
 from ..utils.proxy import get_proxy
@@ -117,6 +118,10 @@ def _query_official(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
     seen: dict[tuple, FofaAsset] = {}
 
     while len(seen) < size:
+        # 翻页间隔
+        if page > 1:
+            time.sleep(HUNTER_DELAY)
+
         params = {
             "api-key": HUNTER_API_KEY,
             "search": query_b64,
@@ -125,14 +130,35 @@ def _query_official(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
             "is_web": 1,
         }
 
-        resp = requests.get(HUNTER_API, params=params, timeout=30, proxies=get_proxy(PROXY_ENABLED_HUNTER))
-        resp.raise_for_status()
-        data = resp.json()
+        # 429 重试（指数退避）
+        max_retries = 3
+        data = None
+        for attempt in range(max_retries):
+            try:
+                resp = requests.get(HUNTER_API, params=params, timeout=30,
+                                    proxies=get_proxy(PROXY_ENABLED_HUNTER))
+                resp.raise_for_status()
+                data = resp.json()
+                if data.get("code") == 429:
+                    wait = HUNTER_RETRY_DELAY * (2 ** attempt)
+                    logger.warning("Hunter 429 限流，等待 %.0fs 后重试 (%d/%d)", wait, attempt + 1, max_retries)
+                    time.sleep(wait)
+                    continue
+                if data.get("code") != 200:
+                    raise RuntimeError(
+                        f"Hunter API 错误 ({data.get('code')}): {data.get('message', '未知错误')}"
+                    )
+                break  # 成功
+            except requests.HTTPError as e:
+                if e.response is not None and e.response.status_code == 429:
+                    wait = HUNTER_RETRY_DELAY * (2 ** attempt)
+                    logger.warning("Hunter HTTP 429 限流，等待 %.0fs 后重试 (%d/%d)", wait, attempt + 1, max_retries)
+                    time.sleep(wait)
+                    continue
+                raise
 
-        if data.get("code") != 200:
-            raise RuntimeError(
-                f"Hunter API 错误 ({data.get('code')}): {data.get('message', '未知错误')}"
-            )
+        if data is None:
+            raise RuntimeError(f"Hunter API 429 重试 {max_retries} 次后仍失败")
 
         arr = data.get("data", {}).get("arr", [])
         if not arr:
@@ -267,7 +293,7 @@ def query_hunter_multiple(queries: list[str], size: int = HUNTER_SIZE,
     seen: dict[tuple, FofaAsset] = {}
     for i, query in enumerate(queries):
         if i > 0:
-            time.sleep(1.5)
+            time.sleep(HUNTER_DELAY)
         try:
             assets = query_hunter(query, size, label=label)
             logger.info("Hunter 查询: %s... → %d 条", query[:60], len(assets))

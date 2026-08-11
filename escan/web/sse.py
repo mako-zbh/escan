@@ -22,8 +22,8 @@ class SSEManager:
 
     def __init__(self):
         self._queues: dict[str, list[asyncio.Queue]] = defaultdict(list)
-        self._lock = asyncio.Lock()
-        self._sync_lock = threading.Lock()  # 线程安全锁
+        # 使用 threading.Lock 保护 _queues，async 和 sync 路径共用同一把锁
+        self._lock = threading.Lock()
         self._dropped: dict[str, int] = defaultdict(int)  # task_id → 累计丢弃数
 
     def _put_dropping_oldest(self, task_id: str, q: asyncio.Queue, payload: dict) -> None:
@@ -53,14 +53,14 @@ class SSEManager:
 
     async def subscribe(self, task_id: str) -> asyncio.Queue:
         """订阅一个任务的 SSE 事件流，返回专用队列。"""
-        async with self._lock:
+        with self._lock:
             q: asyncio.Queue = asyncio.Queue(maxsize=200)
             self._queues[task_id].append(q)
             return q
 
     async def unsubscribe(self, task_id: str, queue: asyncio.Queue) -> None:
         """取消订阅。"""
-        async with self._lock:
+        with self._lock:
             try:
                 self._queues[task_id].remove(queue)
             except ValueError:
@@ -69,7 +69,7 @@ class SSEManager:
     async def publish(self, task_id: str, event: str, data: dict) -> None:
         """向所有订阅者广播一个 SSE 事件（协程安全）。"""
         payload = {"event": event, "data": data}
-        async with self._lock:
+        with self._lock:
             queues = list(self._queues.get(task_id, []))
         for q in queues:
             self._put_dropping_oldest(task_id, q, payload)
@@ -77,14 +77,14 @@ class SSEManager:
     def publish_sync(self, task_id: str, event: str, data: dict) -> None:
         """线程安全的同步发布 — 后台线程直接调用，无需事件循环。"""
         payload = {"event": event, "data": data}
-        with self._sync_lock:
+        with self._lock:
             queues = list(self._queues.get(task_id, []))
         for q in queues:
             self._put_dropping_oldest(task_id, q, payload)
 
     def close_task_sync(self, task_id: str) -> None:
         """线程安全的关闭任务 — 后台线程直接调用。"""
-        with self._sync_lock:
+        with self._lock:
             queues = self._queues.pop(task_id, [])
         for q in queues:
             try:
@@ -94,7 +94,7 @@ class SSEManager:
 
     async def close_task(self, task_id: str) -> None:
         """关闭一个任务的所有连接。"""
-        async with self._lock:
+        with self._lock:
             queues = self._queues.pop(task_id, [])
         for q in queues:
             await q.put({"event": "done", "data": {"message": "scan completed"}})

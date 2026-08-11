@@ -75,6 +75,12 @@ def cmd_agent_batch(args):
         skip_existing=False,
         files=new_paths,
     )
+
+    # 3.1 转换完成后强制从磁盘重建查重索引，将新模板同步入 DB
+    from .agent.dedup import DedupIndex as _DedupIndex
+    _DedupIndex(args.output, force_files=True)
+    print("查重索引已从磁盘更新")
+
     failed = [r for r in results if not r["success"] and not r["skipped"]]
     if failed:
         sys.exit(1)
@@ -94,18 +100,22 @@ def cmd_agent_check(args):
             print(f"目录下未找到 .md 文件: {input_path}")
             return
 
-        matched = 0
-        unmatched = 0
+        skip_count = 0
+        warn_count = 0
+        new_count = 0
         for r in results:
             basename = os.path.basename(r["file"])
-            if r["match"]["level"] > 0:
-                matched += 1
+            if should_skip(r["match"]):
+                skip_count += 1
                 print(f"[{r['match']['level_name']}] {basename} → {r['match']['matched_id']} ({r['match']['reason']})")
+            elif r["match"]["level"] > 0:
+                warn_count += 1
+                print(f"[{r['match']['level_name']} - 仅警告] {basename} → {r['match']['matched_id']} ({r['match']['reason']})")
             else:
-                unmatched += 1
+                new_count += 1
                 print(f"[无匹配] {basename}")
 
-        print(f"\n总计: {len(results)} 个文件, {matched} 个匹配, {unmatched} 个未匹配")
+        print(f"\n查重结果: {skip_count} 跳过 / {warn_count} 仅警告 / {new_count} 新增")
     else:
         index = DedupIndex(POC_DIR)
         result = check_file(input_path, index)
@@ -135,6 +145,30 @@ def _latest_output_dir() -> Path | None:
         reverse=True,
     )
     return dirs[0] if dirs else None
+
+
+def _parse_step_arg(value: str) -> list[int]:
+    """解析 --step 参数，支持逗号和范围语法。
+
+    Examples: "3" -> [3], "3,4" -> [3,4], "3-4" -> [3,4], "1,3-4" -> [1,3,4]
+    """
+    steps: set[int] = set()
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            lo, hi = int(lo.strip()), int(hi.strip())
+            if not (1 <= lo <= hi <= 4):
+                raise ValueError(f"步骤范围无效: {part}（允许 1-4）")
+            steps.update(range(lo, hi + 1))
+        else:
+            s = int(part)
+            if s < 1 or s > 4:
+                raise ValueError(f"步骤无效: {s}（允许 1-4）")
+            steps.add(s)
+    return sorted(steps)
 
 
 def cmd_pipeline_categorized(args):
@@ -177,7 +211,8 @@ def cmd_pipeline_categorized(args):
                 print(f"所有步骤已完成 (推断): {latest}")
                 return
             print(f"恢复扫描 ({engine}): {latest} (推断: 从 Step {resume_step} 继续)")
-        results = run_categorized(poc, engine, resume_from_dir=latest, region=args.region)
+        filter_val = getattr(args, 'filter', '')
+        results = run_categorized(poc, engine, resume_from_dir=latest, region=args.region, filter_str=filter_val)
         print(f"分类扫描完成: 资产 {results['step1']}, 漏洞 {results['step2']}, "
               f"主机 {results['step3']}, ICP {results['step4']}")
         return
@@ -197,9 +232,12 @@ def cmd_pipeline_categorized(args):
         }
 
         if step:
-            count = step_map[step]()
             step_names = {1: "资产收集", 2: "Nuclei 扫描", 3: "Host 提取", 4: "ICP 查询"}
-            print(f"Step {step} ({step_names[step]}) 完成: {count} 条")
+            steps = _parse_step_arg(step)
+            last_count = 0
+            for s in steps:
+                last_count = step_map[s]()
+                print(f"Step {s} ({step_names[s]}) 完成: {last_count} 条")
         else:
             print("未指定 --step，请指定步骤: --step 1|2|3|4")
         return
@@ -220,14 +258,17 @@ def cmd_pipeline_categorized(args):
             3: lambda: run_categorized_step3(out_dir),
             4: lambda: run_categorized_step4(out_dir),
         }
-        count = step_map[step]()
         step_names = {1: "资产收集", 2: "Nuclei 扫描", 3: "Host 提取", 4: "ICP 查询"}
-        print(f"Step {step} ({step_names[step]}) 完成: {count} 条")
+        steps = _parse_step_arg(step)
+        for s in steps:
+            count = step_map[s]()
+            print(f"Step {s} ({step_names[s]}) 完成: {count} 条")
         return
 
     # 无 step 无 dir 无 resume → 完整分类扫描
     print(f"分类扫描 ({engine}): 每个模板独立查询+扫描 → {poc}")
-    results = run_categorized(poc, engine, region=args.region)
+    filter_val = getattr(args, 'filter', '')
+    results = run_categorized(poc, engine, region=args.region, filter_str=filter_val)
     print(f"分类扫描完成: 资产 {results['step1']}, 漏洞 {results['step2']}, "
           f"主机 {results['step3']}, ICP {results['step4']}")
 
@@ -259,14 +300,16 @@ def cmd_pipeline_categorized_incremental(args):
                 print(f"所有步骤已完成 (推断): {latest}")
                 return
             print(f"恢复增量扫描 ({engine}): {latest} (推断: 从 Step {resume_step} 继续)")
-        results = run_categorized_incremental(poc, engine, resume_from_dir=latest, region=args.region)
+        filter_val = getattr(args, 'filter', '')
+        results = run_categorized_incremental(poc, engine, resume_from_dir=latest, region=args.region, filter_str=filter_val)
         if results["step1"] == 0:
             print("全部命中缓存，无新资产")
         else:
             print(f"增量分类扫描完成 ({engine}): 资产 {results['step1']}, 漏洞 {results['step2']}")
         return
 
-    results = run_categorized_incremental(poc, engine, region=args.region)
+    filter_val = getattr(args, 'filter', '')
+    results = run_categorized_incremental(poc, engine, region=args.region, filter_str=filter_val)
     if results["step1"] == 0:
         print("全部命中缓存，无新资产")
     else:
@@ -390,9 +433,11 @@ def main():
     cat_parser.add_argument("poc", nargs="?", help="POC 模板目录（默认 nuclei-poc/）")
     cat_parser.add_argument("--engine", choices=["fofa", "hunter"], default="fofa", help=engine_help)
     cat_parser.add_argument("--region", default="", help="地域筛选，如 CN/北京/Shanghai，留空查全部")
-    cat_parser.add_argument("--step", type=int, choices=[1, 2, 3, 4],
-                            help="仅执行指定步骤（1:资产 2:Nuclei 3:Host 4:ICP）")
+    cat_parser.add_argument("--step", type=str,
+                            help="步骤编号（单个/逗号/范围，如 3,4 或 3-4）"
+                                 " 1:资产 2:Nuclei 3:Host 4:ICP")
     cat_parser.add_argument("--dir", help="指定已有输出目录（配合 --step 使用）")
+    cat_parser.add_argument("--filter", default="", help="只处理匹配关键词的模板（逗号分隔，匹配 FOFA 查询或模板字段）")
     cat_parser.add_argument("--resume", action="store_true", help="从最新输出目录自动恢复中断的扫描")
     cat_parser.set_defaults(func=cmd_pipeline_categorized)
 
@@ -402,6 +447,7 @@ def main():
     cat_incr_parser.add_argument("poc", nargs="?", help="POC 模板目录（默认 nuclei-poc/）")
     cat_incr_parser.add_argument("--engine", choices=["fofa", "hunter"], default="fofa", help=engine_help)
     cat_incr_parser.add_argument("--region", default="", help="地域筛选，如 CN/北京/Shanghai，留空查全部")
+    cat_incr_parser.add_argument("--filter", default="", help="只处理匹配关键词的模板（逗号分隔，匹配 FOFA 查询或模板字段）")
     cat_incr_parser.add_argument("--resume", action="store_true", help="从最新输出目录自动恢复中断的增量扫描")
     cat_incr_parser.set_defaults(func=cmd_pipeline_categorized_incremental)
 

@@ -1017,6 +1017,57 @@ def _redact_config_content(content: str) -> str:
     return "\n".join(redacted_lines)
 
 
+def _restore_redacted(current_path: FsPath, new_content: str) -> str:
+    """恢复提交内容中的脱敏占位符为当前文件中的原值。
+
+    前端配置页将敏感值显示为 <redacted>，用户保存时这些字段会以字面
+    "<redacted>" 提交。此函数优先从当前文件读取原值恢复，若文件本身
+    已被外部工具脱敏（<redacted>），则回退到 os.environ 中的值。
+    """
+    if "<redacted>" not in new_content:
+        return new_content
+
+    import os
+
+    # 建立 key → original_value 映射
+    # 优先级：当前文件 > os.environ（防御外部工具已将文件脱敏的场景）
+    old_kv: dict[str, str] = {}
+    try:
+        if current_path.is_file():
+            old_text = current_path.read_text(encoding="utf-8")
+            for line in old_text.splitlines():
+                if "=" in line and not line.strip().startswith("#"):
+                    key, _, val = line.partition("=")
+                    old_kv[key.strip()] = val.strip()
+    except Exception:
+        pass  # 读失败时继续走 os.environ 回退
+
+    # 逐行处理新内容
+    restored_lines = []
+    for line in new_content.splitlines():
+        stripped = line.strip()
+        if "<redacted>" not in stripped or "=" not in stripped or stripped.startswith("#"):
+            restored_lines.append(line)
+            continue
+        key, _, val = stripped.partition("=")
+        key_stripped = key.strip()
+        val_stripped = val.strip().strip("\"'")
+        if val_stripped == "<redacted>":
+            # 恢复原值：优先用文件中的值（非 <redacted>），否则从 os.environ 读取
+            original = old_kv.get(key_stripped, "")
+            if original and "<redacted>" not in original:
+                pass  # 使用文件中的值
+            else:
+                original = os.environ.get(key_stripped, "")
+            if original and "<redacted>" not in original:
+                indent = line[:len(line) - len(line.lstrip())]
+                restored_lines.append(f"{indent}{key_stripped}={original}")
+                continue
+        restored_lines.append(line)
+
+    return "\n".join(restored_lines)
+
+
 def _check_admin_access(request: Request, x_admin_token: str | None) -> None:
     """校验配置写操作权限。
 
@@ -1112,9 +1163,15 @@ async def update_config(
             import shutil
             shutil.copy2(str(config_file), backup_path)
 
+        # 恢复脱敏占位符：将 <redacted> 替换为当前文件中的原值
+        # 防止前端提交脱敏内容时将敏感字段覆盖为字面 "<redacted>"
+        restored = _restore_redacted(config_file, content)
+        if restored != content:
+            logger.info("已恢复 %d 个脱敏字段的原值", sum(1 for a, b in zip(content.splitlines(), restored.splitlines()) if a != b))
+
         config_file.parent.mkdir(parents=True, exist_ok=True)
         with open(config_file, "w", encoding="utf-8") as f:
-            f.write(content)
+            f.write(restored)
 
         from ..config import reload_env
         reload_env()

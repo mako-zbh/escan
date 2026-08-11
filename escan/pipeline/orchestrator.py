@@ -15,13 +15,13 @@ import os
 import threading
 from pathlib import Path
 
-from ..config import POC_DIR, SEARCH_ENGINE
+from ..config import POC_DIR, SEARCH_ENGINE, ICP_THREADS
 from ..logging_config import get_logger
 from ..utils.network import extract_tags_from_yaml, is_ipv4, extract_host_port
 from ..utils.files import timestamp_dir
 from .fofa import query_fofa_multiple, query_fofa
 from .nuclei import scan as nuclei_scan_fn
-from .icp import query_ip as reverse_lookup_ip  # IP → 域名反查（ip138/爱站）
+from .icp import query_ip as reverse_lookup_ip  # IP → 域名反查（仅 ip138）
 from .cache import (
     get_cached_assets,
     set_cached_assets,
@@ -111,6 +111,47 @@ def get_status() -> dict:
 
 # --- 分类扫描（Categorized）---
 
+
+def _match_template_by_filter(yaml_path: str, keywords: list[str]) -> bool:
+    """检查模板是否匹配 filter 关键词。
+
+    两层匹配：
+    1. 优先查 fofa_queries.yaml：模板的 FOFA 查询含关键词 → 命中
+    2. 回退到 YAML 字段：模板 id/name/tags 含关键词 → 命中
+
+    keywords 中任意一个命中即返回 True。空列表 → 全部模板通过。
+    """
+    if not keywords:
+        return True
+
+    kw_lower = [k.lower() for k in keywords]
+
+    # Layer 1: 从 FOFA store 匹配
+    from ..utils.fofa_store import get_fofa_by_template_id
+    from ..utils.network import extract_yaml_id
+
+    tid = extract_yaml_id(yaml_path)
+    if tid:
+        fofa_query = get_fofa_by_template_id(tid)
+        if fofa_query:
+            fofa_lower = fofa_query.lower()
+            if any(kw in fofa_lower for kw in kw_lower):
+                return True
+
+    # Layer 2: 回退到 YAML 字段 (id / name / tags)
+    try:
+        text = open(yaml_path, encoding="utf-8").read()
+    except Exception:
+        return True  # 读文件失败，不阻塞
+
+    import re
+    for m in re.finditer(r"^(?:id|\s*name|\s*tags)\s*:\s*(.+)", text, re.MULTILINE):
+        val = m.group(1).strip().strip('"\'')
+        if any(kw in val.lower() for kw in kw_lower):
+            return True
+
+    return False
+
 def _asset_record(asset, engine: str, query_used: str) -> dict:
     """构造单条资产记录。
 
@@ -157,6 +198,7 @@ def _collect_categorized_assets(
     region: str = "",
     stop_event: threading.Event | None = None,
     size: int = 100,
+    filter_str: str = "",
 ) -> dict[str, list[str]]:
     """Step 1 核心：逐模板查询 FOFA，资产按模板名分类保存（即时写入）。
 
@@ -177,8 +219,15 @@ def _collect_categorized_assets(
     categorized: dict[str, list[str]] = {}
     template_id_map: dict[str, str] = {}  # filename → real YAML id
 
+    filter_kw = [k.strip() for k in filter_str.split(",") if k.strip()] if filter_str else []
+
     for filepath in yaml_files:
         filename = os.path.splitext(os.path.basename(filepath))[0]
+
+        # --filter 筛选：不匹配的模板直接跳过
+        if filter_kw and not _match_template_by_filter(filepath, filter_kw):
+            logger.debug("  [%s] 跳过 (不匹配 filter: %s)", filename, filter_str)
+            continue
 
         # 取 YAML 真实 id，回退至文件名
         real_id = extract_yaml_id(filepath) or filename
@@ -309,7 +358,8 @@ def run_categorized_step1(poc_path: str, out_dir: Path, engine: str = "fofa",
                           task_id: str = None, skip_existing: bool = False,
                           region: str = "",
                           stop_event: threading.Event | None = None,
-                          size: int = 100) -> int:
+                          size: int = 100,
+                          filter_str: str = "") -> int:
     """分类 Step 1：收集并分类资产。"""
     poc_abs = os.path.abspath(poc_path)
     if os.path.isfile(poc_abs):
@@ -328,13 +378,15 @@ def run_categorized_step1(poc_path: str, out_dir: Path, engine: str = "fofa",
     categorized = _collect_categorized_assets(
         yaml_files, out_dir, engine, task_id, skip_existing=skip_existing,
         region=region, stop_event=stop_event, size=size,
+        filter_str=filter_str,
     )
     return sum(len(v) for v in categorized.values())
 
 
 def run_categorized_step2(poc_path: str, out_dir: Path,
                           task_id: str = None, skip_existing: bool = False,
-                          stop_event: threading.Event | None = None) -> int:
+                          stop_event: threading.Event | None = None,
+                          filter_str: str = "") -> int:
     """分类 Step 2：每个模板只扫描其专属资产，结果合并输出。"""
     from ..database.connection import get_cursor
     from ..database.dao import insert_scan_results as db_insert_results
@@ -387,9 +439,16 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
         len(templates), pending_count, skip_count, no_asset_count,
     )
 
+    filter_kw = [k.strip() for k in filter_str.split(",") if k.strip()] if filter_str else []
+
     for name, tpath in templates.items():
         real_id = id_map[name]
         _check_stop(stop_event)
+
+        # --filter 筛选
+        if filter_kw and not _match_template_by_filter(tpath, filter_kw):
+            logger.debug("  [%s] 跳过 (不匹配 filter: %s)", name, filter_str)
+            continue
 
         # 跳过格式异常的模板（如被 markdown 代码块包裹的 .yaml）
         try:
@@ -413,7 +472,7 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
             ]
             coverage[name] = {"was_scanned": True, "hits_found": len(lines)}
             if lines:
-                all_lines.extend(lines)
+                all_lines.extend(f"[{name}] {line}" for line in lines)
                 total_hits += len(lines)
             logger.info("  [%s] 跳过 (结果文件已存在) → %d 个漏洞", name, len(lines))
             continue
@@ -484,7 +543,7 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
                 if l.strip()
             ]
             if lines:
-                all_lines.extend(lines)
+                all_lines.extend(f"[{name}] {line}" for line in lines)
                 total_hits += len(lines)
                 hits = len(lines)
                 logger.info("  [%s] 发现 %d 个漏洞", name, hits)
@@ -685,30 +744,42 @@ def run_categorized_step4(out_dir: Path, task_id: str = None,
         domains = [h for h in hosts if not is_ipv4(h)]
         processed_count += 1
 
-        # Step A: IP → 域名反查（ip138/爱站）
+        # Step A: IP → 域名反查（仅 ip138，并行）
+        from concurrent.futures import ThreadPoolExecutor, as_completed
         all_results = []
         ip_domains: set[str] = set()
-        ip_num = 0
-        for ip in ips:
-            ip_num += 1
-            try:
-                res = reverse_lookup_ip(ip)
-                all_results.append(res)
+        ip_results: dict[str, dict | Exception] = {}
+        with ThreadPoolExecutor(max_workers=ICP_THREADS) as pool:
+            futures = {pool.submit(reverse_lookup_ip, ip): ip for ip in ips}
+            for future in as_completed(futures):
+                ip = futures[future]
                 total_ips += 1
-                for entry in res.get("results", []):
-                    d = entry.get("domain")
-                    if d:
-                        ip_domains.add(d)
-            except Exception as e:
-                logger.warning("  [%s] IP 反查失败: %s → %s", template_name, ip, e)
-                all_results.append({"ip": ip, "results": [], "error": str(e)})
+                try:
+                    res = future.result()
+                    ip_results[ip] = res
+                    for entry in res.get("results", []):
+                        d = entry.get("domain")
+                        if d:
+                            ip_domains.add(d)
+                except Exception as e:
+                    logger.warning("  [%s] IP 反查失败: %s → %s", template_name, ip, e)
+                    ip_results[ip] = e
 
-            # 每 10 个 IP 或每模板结束时输出进度日志
-            if ip_num % 10 == 0 or ip_num == len(ips):
-                _log_scan_event(task_id, 4, "INFO",
-                    f"ICP 进度: [{processed_count}/{total_templates}] {template_name} "
-                    f"({ip_num}/{len(ips)} IP, 累计 {total_ips} 个, 已备案 {found_total})")
-                _update_task_step(task_id, 4, step4_icp=found_total)
+                # 每 10 个 IP 或全部完成时输出进度日志
+                ip_done = sum(1 for v in ip_results.values()) if ip_results else 0
+                if ip_done % 10 == 0 or ip_done == len(ips):
+                    _log_scan_event(task_id, 4, "INFO",
+                        f"ICP 进度: [{processed_count}/{total_templates}] {template_name} "
+                        f"({ip_done}/{len(ips)} IP, 累计 {total_ips} 个, 已备案 {found_total})")
+                    _update_task_step(task_id, 4, step4_icp=found_total)
+
+        # 按原始 IP 顺序整理结果
+        for ip in ips:
+            res = ip_results.get(ip)
+            if isinstance(res, Exception):
+                all_results.append({"ip": ip, "results": [], "error": str(res)})
+            else:
+                all_results.append(res)
 
         # Step B: 域名 → MIIT ICP 备案（反查得到的域名 + nuclei 直接提取的域名）
         from .miit_icp import query_icp_batch as miit_query_batch
@@ -734,21 +805,21 @@ def run_categorized_step4(out_dir: Path, task_id: str = None,
         if task_id and all_results:
             with get_cursor() as cur:
                 if cur is not None:
-                    # 构建 IP → asset_id 映射
-                    ip_asset_map = {}
-                    ips_for_map = [
+                    # 构建 IP/域名 → asset_id 映射（覆盖爱站/ip138 的 IP 和 MIIT 的域名）
+                    asset_map: dict[str, str] = {}
+                    hosts_for_map = [
                         e["ip"] for e in all_results
-                        if e.get("ip") and is_ipv4(e["ip"])
+                        if e.get("ip")
                     ]
-                    if ips_for_map:
+                    if hosts_for_map:
                         cur.execute("""
                             SELECT DISTINCT ON (host) host, asset_id
                             FROM discovered_assets
                             WHERE task_id = %s AND host = ANY(%s)
-                        """, (task_id, ips_for_map))
-                        ip_asset_map = {row[0]: row[1] for row in cur.fetchall()}
+                        """, (task_id, hosts_for_map))
+                        asset_map = {row[0]: row[1] for row in cur.fetchall()}
 
-                    db_insert_icp(cur, task_id, all_results, template_name, ip_asset_map)
+                    db_insert_icp(cur, task_id, all_results, template_name, asset_map)
 
                     # 计算 ICP 统计指标
                     ips_with_data = 0
@@ -893,6 +964,7 @@ def _resolve_resume_or_new(
     region: str,
     create_task_if_missing: bool,
     resume_label: str,
+    filter_str: str = "",
 ) -> tuple[Path, dict, str | None, int | None, bool]:
     """统一处理「恢复模式」与「新建模式」分支。
 
@@ -917,6 +989,8 @@ def _resolve_resume_or_new(
         cp = load_checkpoint(out_dir) or infer_checkpoint(out_dir, scan_type, engine, poc_path)
         task_id = cp.get("task_id")
         region = cp.get("region", region)  # 从断点恢复 region，命令行传入的作为回退
+        if not filter_str:
+            filter_str = cp.get("filter", "")  # 从断点恢复 filter
 
         # 校验 task_id 在数据库中是否仍存在（可能已被前端删除）
         if task_id:
@@ -950,7 +1024,7 @@ def _resolve_resume_or_new(
         elif create_task_if_missing:
             with get_cursor() as cur:
                 task_id = create_scan_task(cur, scan_type, engine, str(out_dir))
-        cp = init_checkpoint(out_dir, scan_type, engine, poc_path, task_id, region=region)
+        cp = init_checkpoint(out_dir, scan_type, engine, poc_path, task_id, region=region, filter_str=filter_str)
         resume_step = 1
 
     is_resume = resume_from_dir is not None
@@ -967,6 +1041,7 @@ def _run_steps_234(
     stop_event: threading.Event | None,
     track_task: bool,
     step2_start_note: str = "",
+    filter_str: str = "",
 ) -> tuple[int, int, int]:
     """统一编排 Step 2（Nuclei）/ Step 3（Host）/ Step 4（ICP）。
 
@@ -996,7 +1071,8 @@ def _run_steps_234(
         _log_scan_event(task_id, 2, "INFO", start_msg)
         vuln_count = run_categorized_step2(poc_path, out_dir, task_id,
                                            skip_existing=is_resume,
-                                           stop_event=stop_event)
+                                           stop_event=stop_event,
+                                           filter_str=filter_str)
         mark_step_completed(out_dir, ckpt_tid, 2)
         logger.info("Step 2 完成: 共发现 %d 个漏洞", vuln_count)
         if track_task:
@@ -1069,6 +1145,7 @@ def run_categorized(
     stop_event: threading.Event | None = None,
     region: str = "",
     size: int = 100,
+    filter_str: str = "",
 ) -> dict:
     """执行分类扫描流水线（推荐）：每个模板独立查询+扫描，ICP 按模板分类。
 
@@ -1085,6 +1162,7 @@ def run_categorized(
         scan_type="categorized", poc_path=poc_path, engine=engine,
         resume_from_dir=resume_from_dir, task_id=task_id, region=region,
         create_task_if_missing=True, resume_label="分类扫描",
+        filter_str=filter_str,
     )
     if resume_step is None:
         return _all_steps_done_result(out_dir)
@@ -1107,7 +1185,8 @@ def run_categorized(
                                             skip_existing=is_resume,
                                             region=region,
                                             stop_event=stop_event,
-                                            size=size)
+                                            size=size,
+                                            filter_str=filter_str)
         mark_step_completed(out_dir, task_id, 1)
         logger.info("Step 1 完成: 共收集 %d 条资产", asset_count)
         _update_task_step(task_id, 1, step1_assets=asset_count)
@@ -1137,6 +1216,7 @@ def run_categorized(
         task_id=task_id, is_resume=is_resume, cp=cp,
         stop_event=stop_event, track_task=True,
         step2_start_note=f"资产数: {len(all_assets)}",
+        filter_str=filter_str,
     )
 
     results = {
@@ -1164,6 +1244,7 @@ def run_categorized_incremental(
     stop_event: threading.Event | None = None,
     region: str = "",
     size: int = 100,
+    filter_str: str = "",
 ) -> dict:
     """增量分类扫描：跳过已缓存的查询，只扫描新资产。支持断点续扫。
     task_id: 可选，外部预创建的 scan_tasks ID，传入后不再重复创建。
@@ -1176,6 +1257,7 @@ def run_categorized_incremental(
         scan_type="categorized_incremental", poc_path=poc_path, engine=engine,
         resume_from_dir=resume_from_dir, task_id=task_id, region=region,
         create_task_if_missing=False, resume_label="增量分类扫描",
+        filter_str=filter_str,
     )
     if resume_step is None:
         return _all_steps_done_result(out_dir)
@@ -1201,7 +1283,8 @@ def run_categorized_incremental(
                                                 task_id=None, skip_existing=True,
                                                 region=region,
                                                 stop_event=stop_event,
-                                                size=size)
+                                                size=size,
+                                                filter_str=filter_str)
         else:
             # 新建：缓存命中逻辑
             single_query_fn = _resolve_single_query_fn(engine)
@@ -1279,6 +1362,7 @@ def run_categorized_incremental(
         out_dir=out_dir, poc_path=poc_path, resume_step=resume_step,
         task_id=task_id, is_resume=is_resume, cp=cp,
         stop_event=stop_event, track_task=False,
+        filter_str=filter_str,
     )
 
     results = {

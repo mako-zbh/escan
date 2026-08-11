@@ -83,7 +83,8 @@ def load_checkpoint_from_db(task_id: str) -> dict | None:
 
 def init_checkpoint(out_dir: Path, scan_type: str, engine: str,
                     poc_path: str, task_id: str | None = None,
-                    region: str = "") -> dict:
+                    region: str = "",
+                    filter_str: str = "") -> dict:
     """新建断点，所有步骤标记为 pending。"""
     data = {
         "scan_type": scan_type,
@@ -91,6 +92,7 @@ def init_checkpoint(out_dir: Path, scan_type: str, engine: str,
         "poc_path": poc_path,
         "task_id": task_id,
         "region": region,
+        "filter": filter_str,
         "output_dir": str(out_dir),
         "step1": "pending",
         "step2": "pending",

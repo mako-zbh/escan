@@ -19,7 +19,7 @@ info:
   severity: 严重级别（critical/high/medium/low/info）
   description: 简要漏洞描述
   reference: https://github.com/Tidesec/
-  tags: FOFA搜索语法
+  tags: 系统指纹（小写+连字符，如 bigant-im, d-link-dir-803）
 
 requests:
   - method: GET/POST
@@ -41,14 +41,19 @@ requests:
         condition: and
 ```
 
-## 注意事项
+## 注意事项（严格遵守，违反会直接导致校验失败）
 - id 基于漏洞英文名生成，唯一不重复
-- tags 直接使用 FOFA 语法原文，不要修改
+- **info 块只能出现一次**，禁止写成两行 info: 
+- tags 填写系统指纹（如 bigant-im），不要填入 FOFA 语法
+- 系统指纹从漏洞标题或产品名提取，尽量简短，使用小写字母+连字符格式
 - path 中的 Host 头不需要，用 {{BaseURL}} 替代
 - 请求头只保留关键的（Content-Type 等），去掉 Host/Content-Length/Accept-Encoding 等
 - 从响应截图 OCR 结果中认真识别关键词填入 matchers.words
 - body 和 path 中的特殊字符原样保留，不要转义
-- 禁止使用 max-time、max-connections 等不存在的字段，超时由 DSL matcher 的 duration 控制"""
+- **禁用不存在的字段**：max-time、max-connections、oob、host/port/scheme（在 request 顶层）
+- **禁用不支持的攻击类型**：xxe-oob、websocket、oob
+- **YAML 转义规则**：正则写在双引号中时，反斜杠必须双重转义（regex \. 写成 \\\\.）；含冒号/逗号的 header 值用单引号包裹
+- **列表格式**：words 列表中每一项只能是纯字符串或引号字符串，禁止混入键值对（如 - "key":value）"""
 
 # --- 按漏洞类型的额外指令 ---
 

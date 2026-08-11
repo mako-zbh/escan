@@ -173,7 +173,7 @@ def insert_discovered_assets(cursor, task_id: str, template_id: str,
     ]
     if registry_rows:
         execute_values(cursor, """
-            INSERT INTO global_url_registry (url_hash, canonical_url, first_seen_task, template_count, last_seen_at)
+            INSERT INTO global_url_registry (url_hash, canonical_url, first_seen_task)
             VALUES %s
             ON CONFLICT (url_hash) DO UPDATE SET
                 template_count = global_url_registry.template_count + 1,

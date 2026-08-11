@@ -13,7 +13,6 @@ import type {
   ScanTriggerResponse,
   ScanLog,
   ICPQueryResponse,
-  ConfigData,
 } from '../types';
 
 const API_BASE = '/api';
@@ -40,9 +39,6 @@ function buildHeaders(extra?: HeadersInit): HeadersInit {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const token = getToken();
   if (token) headers['Authorization'] = `Bearer ${token}`;
-  // 兼容旧 X-Admin-Token（配置页可能仍使用）
-  const adminToken = localStorage.getItem('escan_admin_token');
-  if (adminToken) headers['X-Admin-Token'] = adminToken;
   if (extra) Object.assign(headers, extra as Record<string, string>);
   return headers;
 }
@@ -168,16 +164,6 @@ export const getVulnerabilitiesExport = (
   const qs = new URLSearchParams(params);
   return `${API_BASE}/vulnerabilities/export?${qs}`;
 };
-
-// Config
-export const getConfig = (source: 'env' | 'local' = 'env') =>
-  fetchJSON<ConfigData>(`/config?source=${source}`);
-
-export const updateConfig = (content: string, source: 'env' | 'local' = 'env') =>
-  fetchJSON<{ path: string; saved: boolean; backup: string; source: string }>(`/config?source=${source}`, {
-    method: 'PUT',
-    body: JSON.stringify({ content }),
-  });
 
 // Proxy Pool
 export const getProxyStatus = () =>

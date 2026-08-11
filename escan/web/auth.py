@@ -36,10 +36,21 @@ def _get_admin_username() -> str:
     return _cfg.get("ADMIN_USERNAME") or os.environ.get("ADMIN_USERNAME", "admin")
 
 
+_cached_jwt_secret: str | None = None
+
+
 def _get_jwt_secret() -> str:
-    secret = _cfg.get("JWT_SECRET") or os.environ.get("JWT_SECRET", "")
+    """获取 JWT 签名密钥。
+
+    JWT_SECRET 非空时使用配置值（支持热重载）；
+    为空时生成一个随机密钥并缓存在进程生命周期内（重启后失效）。
+    """
+    global _cached_jwt_secret
+    secret = _cfg.get("JWT_SECRET")
     if not secret:
-        secret = secrets.token_urlsafe(32)
+        if _cached_jwt_secret is None:
+            _cached_jwt_secret = secrets.token_urlsafe(32)
+        return _cached_jwt_secret
     return secret
 
 
