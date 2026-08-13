@@ -17,6 +17,7 @@
 import os
 import sys
 import asyncio
+import threading
 import time
 from pathlib import Path
 
@@ -33,23 +34,28 @@ if str(_ICP_QUERY_DIR) not in sys.path:
 os.environ.setdefault("ICP_QUERY_CONFIG", str(_ICP_QUERY_DIR / "config.yml"))
 
 _beian_instance = None
+# 串行锁：asyncio.run 每次新建事件循环，而 beian 是进程级单例 ——
+# 并发调用会跨循环共享 asyncio 原语与 token 状态，故整体串行化
+# （ICP 查询本身受 ICP_THREADS 与政府站限流约束，串行影响可控）。
+_miit_lock = threading.Lock()
 
 
 def _get_beian():
     """延迟初始化 beian 实例（内置 IPv6 轮换）。"""
     global _beian_instance
-    if _beian_instance is not None:
+    with _miit_lock:
+        if _beian_instance is not None:
+            return _beian_instance
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(str(_ICP_QUERY_DIR))
+            from ymicp import beian
+            _beian_instance = beian()
+        finally:
+            os.chdir(old_cwd)
+
         return _beian_instance
-
-    old_cwd = os.getcwd()
-    try:
-        os.chdir(str(_ICP_QUERY_DIR))
-        from ymicp import beian
-        _beian_instance = beian()
-    finally:
-        os.chdir(old_cwd)
-
-    return _beian_instance
 
 
 async def _query_single_async(name: str, page_size: int = 20) -> dict:
@@ -87,7 +93,8 @@ def _parse_miit_results(data: dict, query_name: str) -> list[dict]:
 def query_icp_single(name: str) -> dict:
     """同步查询单个域名/IP 的 ICP 备案信息。"""
     try:
-        raw = asyncio.run(_query_single_async(name))
+        with _miit_lock:
+            raw = asyncio.run(_query_single_async(name))
         results = _parse_miit_results(raw, name)
         return {
             "code": raw.get("code", 500),
@@ -125,7 +132,8 @@ def query_icp_batch(hosts: list[str], concurrency: int = 3) -> list[dict]:
         return await asyncio.gather(*tasks)
 
     try:
-        domain_results = asyncio.run(_batch())
+        with _miit_lock:
+            domain_results = asyncio.run(_batch())
         return list(domain_results)
     except Exception as e:
         logger.error("MIIT ICP 批量查询失败: %s", e)

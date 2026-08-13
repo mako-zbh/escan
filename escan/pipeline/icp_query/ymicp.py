@@ -23,7 +23,9 @@ from contextlib import asynccontextmanager
 from load_config import config
 from cachetools import TTLCache
 
-ssl._create_default_https_context = ssl._create_unverified_context()
+# 说明：本模块内所有 aiohttp 请求都通过 TCPConnector(ssl=False) 关闭证书校验
+# （政府网站证书链兼容问题），不再修改全局 ssl 默认上下文，避免影响进程内
+# 其他 HTTPS 请求的证书校验。
 
 
 def is_public_ipv6(ipv6):
@@ -144,6 +146,7 @@ class beian:
 
         # Bug 1 & 9 修复：使用 asyncio.Lock 替代 threading.Lock
         self._ipv6_lock = asyncio.Lock()  # IPv6 轮询锁
+        self._bound_loop = None  # 当前绑定的事件循环（跨 asyncio.run 复用时重建锁）
 
         # 连接池配置
         # Bug 10 修复：优化连接器配置，减少 keepalive 超时时间，启用关闭连接清理
@@ -163,6 +166,21 @@ class beian:
 
         # 用于跟踪当前正在使用的 IPv6 地址（用于被拦截时的索引计算）
         self._last_used_ipv6_index = -1
+
+    def _ensure_loop_affinity(self):
+        """asyncio 原语绑定当前事件循环。
+
+        miit_icp 每次 asyncio.run 都会新建事件循环，而 beian 是进程级单例；
+        循环变化时重建 asyncio.Lock，避免 'bound to a different event loop'。
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if getattr(self, "_bound_loop", None) is not loop:
+            self._bound_loop = loop
+            self._ipv6_lock = asyncio.Lock()
+            self._blocked_ip_lock = asyncio.Lock()
 
     # Bug 5 修复：异步黑名单操作方法
     async def _add_blocked_ip(self, ip):
@@ -256,6 +274,7 @@ class beian:
                 pass
 
     async def get_token(self, proxy=""):
+        self._ensure_loop_affinity()
         base_header = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/101.0.4951.41 Safari/537.36 Edg/101.0.1210.32",
             "Origin": "https://beian.miit.gov.cn",
@@ -303,10 +322,12 @@ class beian:
             return False, str(e), ""
 
     async def get_cookie(self, proxy=""):
-        async with await self.get_session(proxy) as session:
+        self._ensure_loop_affinity()
+        async with self.get_session(proxy) as session:
             async with session.get(self.home, headers=self.cookie_headers, proxy=proxy if proxy else None) as req:
                 res = await req.text()
-                return re.compile("[0-9a-z]{32}").search(str(req.cookies))[0]
+                m = re.compile("[0-9a-z]{32}").search(str(req.cookies))
+                return m[0] if m else ""
 
     def get_clientUid(self):
         characters = "0123456789abcdef"
@@ -677,6 +698,7 @@ class beian:
 
     # 网站备案查询
     async def ymWeb(self, name, pageNum="", pageSize="", proxy=""):
+        self._ensure_loop_affinity()
         return await self.autoget(name, 0, pageNum, pageSize, proxy)
 
     # 小程序备案查询

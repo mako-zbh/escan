@@ -19,6 +19,7 @@ from ..config import (
 )
 from ..logging_config import get_logger
 from ..utils.proxy import get_proxy, proxy_guard
+from ..utils.retry import retry
 from .fofa import FofaAsset, _normalize_dedup_key, _parse_url_parts
 
 logger = get_logger("pipeline.hunter")
@@ -222,20 +223,35 @@ def _query_proxy(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
     })
 
     proxies = get_proxy(PROXY_ENABLED_HUNTER)
-    with proxy_guard(proxies):
-        resp = requests.post(
-            HUNTER_PROXY_API,
-            data=body,
-            headers=headers,
-            timeout=180,
-            proxies=proxies,
-        )
-    resp.raise_for_status()
-    result = resp.json()
+    max_rate_limit_retries = 3
+    for rate_attempt in range(max_rate_limit_retries + 1):
+        with proxy_guard(proxies):
+            resp = requests.post(
+                HUNTER_PROXY_API,
+                data=body,
+                headers=headers,
+                timeout=180,
+                proxies=proxies,
+            )
+        resp.raise_for_status()
+        result = resp.json()
 
-    if result.get("error"):
-        errmsg = result.get("errmsg", "未知错误")
-        raise RuntimeError(f"Hunter 代理接口错误: {errmsg}")
+        if result.get("error"):
+            errmsg = result.get("errmsg", "未知错误")
+            # 解析 "请等待 N 秒" 限流提示并精确等待（与 fofa 代理同策略）
+            m = re.search(r'请等待\s*(\d+)\s*秒', errmsg)
+            if m and rate_attempt < max_rate_limit_retries:
+                wait_sec = int(m.group(1))
+                logger.warning(
+                    "Hunter 代理频率限制，等待 %ds 后重试 (第 %d/%d 次)",
+                    wait_sec, rate_attempt + 1, max_rate_limit_retries,
+                )
+                time.sleep(wait_sec)
+                continue
+            raise RuntimeError(f"Hunter 代理接口错误: {errmsg}")
+        break
+    else:
+        raise RuntimeError("Hunter 代理接口错误: 频率限制重试次数耗尽")
 
     # 代理接口返回 results 格式: [["host", "ip", "port", ...], ...]
     seen: dict[tuple, FofaAsset] = {}
@@ -280,6 +296,8 @@ def query_hunter(query: str, size: int = HUNTER_SIZE,
     自动选择模式：HUNTER_API_KEY 存在 → 官方 API，否则 → 代理接口。
     自动将 FOFA 语法翻译为 Hunter 语法，过滤不兼容片段。
     label: 可选模板名，错误日志附带。
+
+    与 query_fofa 对齐：整体带指数退避重试（瞬态网络错误）。
     """
     try:
         if _use_official_api():
@@ -289,6 +307,9 @@ def query_hunter(query: str, size: int = HUNTER_SIZE,
         if label:
             logger.error("Hunter 查询失败 [%s]: %s... → %s", label, query[:60], e)
         raise
+
+
+query_hunter = retry(max_retries=2, base_delay=2.0)(query_hunter)
 
 
 def query_hunter_multiple(queries: list[str], size: int = HUNTER_SIZE,

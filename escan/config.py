@@ -121,13 +121,25 @@ def getbool(key: str, default: str = "0") -> bool:
 
 
 def getint(key: str, default: str = "0") -> int:
-    """读取整数配置项。"""
-    return int(_env(key, default))
+    """读取整数配置项（值非法时回退默认值，不让配置错误打挂接口）。"""
+    try:
+        return int(_env(key, default))
+    except (TypeError, ValueError):
+        try:
+            return int(default)
+        except (TypeError, ValueError):
+            return 0
 
 
 def getfloat(key: str, default: str = "0") -> float:
-    """读取浮点数配置项。"""
-    return float(_env(key, default))
+    """读取浮点数配置项（值非法时回退默认值）。"""
+    try:
+        return float(_env(key, default))
+    except (TypeError, ValueError):
+        try:
+            return float(default)
+        except (TypeError, ValueError):
+            return 0.0
 
 
 # ============================================================
