@@ -1,3 +1,7 @@
+# ICP_Query 嵌入式配置文件
+# 同步自上游 https://github.com/HG-ha/ICP_Query（v0.7.5，2026-08-13）
+# escan 仅使用核心查询引擎（ymicp），独立 Web 服务相关的 auth/mcp 段保留以
+# 与上游文件保持可比，便于后续再同步。
 system:
   host: 0.0.0.0
   port: 16181
@@ -7,11 +11,11 @@ system:
 captcha:
   enable: true
   save_failed_img: false
-  save_failed_img_path: faile_captcha
+  save_failed_img_path: failed_captcha  # 修复上游拼写 faile_captcha → failed_captcha
   retry_times: 10
 proxy:
   local_ipv6_pool:
-    enable: true
+    enable: false  # 容器/嵌入场景无法配置网卡地址，跟随上游默认关闭
     pool_num: 88
     check_interval: 1
     ipv6_network_card: eth0
@@ -46,3 +50,13 @@ log:
   output_console: true
 history:
   save_query_history: false
+auth:
+  enable: false
+  secret: change-me
+  session_hours: 72
+  users:
+  - username: admin
+    password: admin123
+mcp:
+  enable: false
+  port: 16182

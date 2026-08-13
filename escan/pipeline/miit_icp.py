@@ -3,6 +3,9 @@
 政府网站 (beian.miit.gov.cn) 强制直连，不走代理池。
 内部使用 ymicp IPv6 本地绑定实现轮换。
 
+ymicp 核心同步自上游 ICP_Query（https://github.com/HG-ha/ICP_Query，v0.7.5），
+本层为嵌入适配：ICP_QUERY_CONFIG 注入、单例串行化、跨事件循环锁重建。
+
 用法:
     from .miit_icp import query_icp_batch, format_output
 
@@ -41,20 +44,18 @@ _miit_lock = threading.Lock()
 
 
 def _get_beian():
-    """延迟初始化 beian 实例（内置 IPv6 轮换）。"""
+    """延迟初始化 beian 实例（内置 IPv6 轮换）。
+
+    不再通过 os.chdir 切换工作目录：配置文件经 ICP_QUERY_CONFIG 环境变量
+    定位（load_config 读取），避免进程级 cwd 副作用与并发竞态。
+    """
     global _beian_instance
     with _miit_lock:
         if _beian_instance is not None:
             return _beian_instance
 
-        old_cwd = os.getcwd()
-        try:
-            os.chdir(str(_ICP_QUERY_DIR))
-            from ymicp import beian
-            _beian_instance = beian()
-        finally:
-            os.chdir(old_cwd)
-
+        from ymicp import beian
+        _beian_instance = beian()
         return _beian_instance
 
 
