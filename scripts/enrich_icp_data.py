@@ -1,6 +1,11 @@
-"""回填 icp_results 的 icp_api 字段（调用本地 ICP API）."""
+"""回填 icp_results 的 icp_api 字段（调用本地 ICP API）.
+
+用法:
+    uv run python scripts/enrich_icp_data.py --api http://127.0.0.1:16181/query/web
+"""
 
 import json
+import os
 import sys
 import time
 import argparse
@@ -10,7 +15,8 @@ import requests
 sys.path.insert(0, ".")
 from escan.database.connection import get_cursor
 
-API_URL = "http://127.0.0.1:16181/query/web"
+# 本地 ICP API 地址：默认 127.0.0.1:16181，可用 --api 或 ICP_QUERY_API_URL 环境变量覆盖
+API_URL = os.environ.get("ICP_QUERY_API_URL", "http://127.0.0.1:16181/query/web")
 DELAY = 1.8  # seconds between API calls
 
 
@@ -55,7 +61,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--start", type=int, default=0, help="跳过前 N 个域名")
+    parser.add_argument(
+        "--api", default=None,
+        help="本地 ICP API 地址（默认 $ICP_QUERY_API_URL 或 http://127.0.0.1:16181/query/web）",
+    )
     args = parser.parse_args()
+    if args.api:
+        global API_URL
+        API_URL = args.api
 
     # 获取待回填域名列表
     with get_cursor() as cur:
@@ -69,15 +82,17 @@ def main():
     log(f"待回填域名: {len(domains)}")
 
     total = 0
+    last_call = 0.0
     for i in range(args.start, len(domains)):
         domain = domains[i]
-        start = time.monotonic()
 
-        if i > args.start:
-            elapsed = time.monotonic() - start
+        # 限速：距离上次调用不足 DELAY 则补齐（修复原实现每次睡满 DELAY 的问题）
+        if last_call:
+            elapsed = time.monotonic() - last_call
             time.sleep(max(0, DELAY - elapsed))
 
         icp_data = query_icp_api(domain)
+        last_call = time.monotonic()
 
         if icp_data:
             icp_number = icp_data.get("icp_number", "")

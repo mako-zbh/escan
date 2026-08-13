@@ -18,19 +18,20 @@ warn()  { echo -e "${YELLOW}[eScan]${NC} $1"; }
 error() { echo -e "${RED}[eScan]${NC} $1"; }
 
 # ---- 1. 下载 nuclei 二进制（后台执行，不阻塞应用启动） ----
+# 下载完成后再初始化模板（修复原先后台下载与 -update-templates 的时序竞态：
+# 二进制未就绪时初始化被跳过且无重试）
 if ! command -v nuclei &>/dev/null; then
-    log "后台下载 nuclei 二进制（不阻塞启动）..."
-    bash scripts/download_nuclei.sh > /tmp/nuclei-download.log 2>&1 &
-fi
-
-# ---- 1b. 初始化 Nuclei 模板 ----
-NUCLEI_TEMPLATES_DIR="$HOME/.nuclei-templates"
-if command -v nuclei &>/dev/null; then
+    log "后台下载 nuclei 二进制并初始化模板（不阻塞启动）..."
+    (
+        bash scripts/download_nuclei.sh > /tmp/nuclei-download.log 2>&1 \
+        && nuclei -update-templates >> /tmp/nuclei-download.log 2>&1
+    ) &
+else
+    # nuclei 已存在：模板目录缺失时后台补齐（不阻塞启动）
+    NUCLEI_TEMPLATES_DIR="$HOME/.nuclei-templates"
     if [ ! -d "$NUCLEI_TEMPLATES_DIR" ] || [ -z "$(ls -A "$NUCLEI_TEMPLATES_DIR" 2>/dev/null)" ]; then
-        log "下载 Nuclei 官方模板库（首次约需 30-60 秒）..."
-        nuclei -update-templates 2>/dev/null && \
-            log "Nuclei 模板下载完成" || \
-            warn "Nuclei 模板下载失败（尝试继续启动）"
+        log "后台下载 Nuclei 官方模板库（首次约需 30-60 秒）..."
+        ( nuclei -update-templates > /tmp/nuclei-templates.log 2>&1 & )
     fi
 fi
 

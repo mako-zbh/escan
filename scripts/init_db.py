@@ -17,6 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 import psycopg2
+from psycopg2 import sql as _sql
 from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 
 from escan.config import DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD
@@ -44,7 +45,8 @@ def create_database():
     if cur.fetchone():
         print(f"数据库 {DB_NAME} 已存在，跳过创建")
     else:
-        cur.execute(f'CREATE DATABASE "{DB_NAME}"')
+        # Identifier 安全引用标识符（防 DB_NAME 含特殊字符时的注入/语法错误）
+        cur.execute(_sql.SQL("CREATE DATABASE {}").format(_sql.Identifier(DB_NAME)))
         print(f"数据库 {DB_NAME} 已创建")
     cur.close()
     conn.close()
@@ -63,7 +65,7 @@ def drop_database():
             "WHERE datname = %s AND pid <> pg_backend_pid()",
             (DB_NAME,),
         )
-        cur.execute(f'DROP DATABASE "{DB_NAME}"')
+        cur.execute(_sql.SQL("DROP DATABASE {}").format(_sql.Identifier(DB_NAME)))
         print(f"数据库 {DB_NAME} 已删除")
     else:
         print(f"数据库 {DB_NAME} 不存在")

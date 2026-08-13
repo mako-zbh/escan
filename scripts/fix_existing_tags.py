@@ -1,10 +1,11 @@
 """修复现有 POC YAML 中被 AI 错误写入的分类标签 → 用 markdown 源的 FOFA 语句替换。
 
 用法:
-    uv run python scripts/fix_existing_tags.py --dry-run    # 预览，不写文件
-    uv run python scripts/fix_existing_tags.py              # 执行修复
+    uv run python scripts/fix_existing_tags.py --md-dir <md目录> --dry-run   # 预览，不写文件
+    uv run python scripts/fix_existing_tags.py --md-dir <md目录>            # 执行修复
 """
 
+import argparse
 import os
 import re
 import sys
@@ -13,7 +14,17 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 POC_DIR = Path(__file__).resolve().parent.parent / "nuclei-poc"
-MD_DIR = Path("/Users/zbh/Documents/project/js/yuque-dl/download/Day漏洞库（2026）/漏洞库-2026年1月-12月(未分类)")
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="用 Markdown 源中的 FOFA 语句修复 YAML 的分类标签")
+    parser.add_argument(
+        "--md-dir", required=True,
+        help="漏洞库 Markdown 源目录（必填，避免硬编码本机路径）",
+    )
+    parser.add_argument("--poc-dir", default=str(POC_DIR), help="POC YAML 目录")
+    parser.add_argument("--dry-run", action="store_true", help="只预览不写文件")
+    return parser.parse_args()
 
 # FOFA 合法查询判断
 _FOFA_FIELD_RE = re.compile(
@@ -180,9 +191,15 @@ def inject_fofa_into_yaml_file(yaml_path: str, fofa_query: str) -> bool:
 
 
 def main():
-    dry_run = "--dry-run" in sys.argv
+    args = _parse_args()
+    dry_run = args.dry_run
+    md_dir = Path(args.md_dir)
+    poc_dir = Path(args.poc_dir)
+    if not md_dir.is_dir():
+        print(f"错误: Markdown 目录不存在: {md_dir}")
+        sys.exit(1)
 
-    md_index = build_md_index(MD_DIR)
+    md_index = build_md_index(md_dir)
     print(f"Markdown 索引: {len(md_index)} 个文件")
 
     fixed = 0
@@ -190,7 +207,7 @@ def main():
     unmatched = 0
     already_ok = 0
 
-    for f in sorted(POC_DIR.glob("*.yaml")):
+    for f in sorted(poc_dir.glob("*.yaml")):
         try:
             doc = yaml.safe_load(f.read_text(encoding="utf-8"))
         except yaml.YAMLError:

@@ -18,7 +18,8 @@ services:
       POSTGRES_USER: ${DB_USER:-escan}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-escan123}
     ports:
-      - "5432:5432"
+      # 仅绑定宿主机回环：数据库无需对外暴露，escan 服务经容器网络访问
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -66,7 +67,8 @@ services:
       SEARCH_ENGINE: ${SEARCH_ENGINE:-fofa}
 
       # --- Nuclei ---
-      NUCLEI_PATH: /usr/local/bin/nuclei
+      # 容器以非 root（escan, uid 1000）运行，二进制安装到用户目录
+      NUCLEI_PATH: /home/escan/.local/bin/nuclei
 
       # --- ICP / 爱站 ---
       AIZHAN_COOKIE: ${AIZHAN_COOKIE}

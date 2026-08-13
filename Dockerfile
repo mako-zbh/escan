@@ -49,6 +49,17 @@ COPY --from=frontend-builder /app/frontend/dist/ frontend/dist/
 # 入口脚本：下载 nuclei（失败不阻断启动）
 RUN chmod +x scripts/docker-entrypoint.sh scripts/download_nuclei.sh
 
+# --- 非 root 运行 ---
+# 命名卷（output/logs）首次挂载会继承镜像内目录属主，需预创建并 chown；
+# nuclei 运行时下载安装到 /home/escan/.local/bin（escane 用户可写）
+RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin escan \
+    && mkdir -p /app/output /app/logs \
+    && chown -R escan:escan /app /home/escan
+
+USER escan
+ENV PATH="/home/escan/.local/bin:${PATH}" \
+    NUCLEI_BIN="/home/escan/.local/bin/nuclei"
+
 EXPOSE 5050
 
 ENTRYPOINT ["scripts/docker-entrypoint.sh"]
