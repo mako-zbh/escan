@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import random
 import threading
 import time
@@ -244,6 +245,28 @@ def get_proxy(enabled: bool) -> dict[str, str | None]:
     if p is None:
         return {"http": None, "https": None}
     return p
+
+
+@contextlib.contextmanager
+def proxy_guard(proxy_dict: dict):
+    """代理请求反馈守卫：按请求是否发生传输层异常回报代理池。
+
+    用法::
+
+        proxies = get_proxy(PROXY_ENABLED_FOFA)
+        with proxy_guard(proxies):
+            resp = requests.get(url, proxies=proxies, ...)
+
+    传输层异常（连接失败/超时）→ mark_proxy_failure；
+    HTTP 层收到响应（无论状态码）→ mark_proxy_success。
+    直连（http 为 None/空）时不产生任何副作用。
+    """
+    try:
+        yield
+    except Exception:
+        mark_proxy_failure(proxy_dict)
+        raise
+    mark_proxy_success(proxy_dict)
 
 
 def mark_proxy_success(proxy_dict: dict) -> None:

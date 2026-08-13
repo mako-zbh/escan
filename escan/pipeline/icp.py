@@ -10,7 +10,7 @@ import requests
 from ..config import ICP_THREADS, ICP_DELAY, PROXY_ENABLED_ICP, AIZHAN_COOKIE
 from ..logging_config import get_logger
 from ..utils.network import is_ipv4, get_main_domain
-from ..utils.proxy import get_proxy
+from ..utils.proxy import get_proxy, proxy_guard
 
 logger = get_logger("pipeline.icp")
 
@@ -90,11 +90,12 @@ def _query_aizhan(ip: str, session: requests.Session) -> dict:
     """查询爱站单个 IP 的域名和备案信息。"""
     for attempt in range(MAX_RETRIES):
         try:
-            resp = session.get(
-                AIZHAN_URL.format(ip=ip),
-                timeout=20,
-                allow_redirects=True,
-            )
+            with proxy_guard(session.proxies):
+                resp = session.get(
+                    AIZHAN_URL.format(ip=ip),
+                    timeout=20,
+                    allow_redirects=True,
+                )
             if resp.status_code == 404:
                 return {"ip": ip, "results": [], "source": "aizhan", "error": "无数据(404)"}
 
@@ -150,11 +151,12 @@ def parse_ip138_html(html: str) -> list[str]:
 def query_ip138(ip: str, session: requests.Session) -> dict:
     """查询 ip138 的 IP 反查结果。"""
     try:
-        resp = session.get(
-            IP138_URL.format(ip=ip),
-            timeout=20,
-            allow_redirects=True,
-        )
+        with proxy_guard(session.proxies):
+            resp = session.get(
+                IP138_URL.format(ip=ip),
+                timeout=20,
+                allow_redirects=True,
+            )
         if resp.status_code == 404:
             return {"ip": ip, "domains": [], "source": "ip138", "error": "无数据(404)"}
 

@@ -19,7 +19,7 @@ from ..config import (
 )
 from ..logging_config import get_logger
 from ..utils.retry import retry
-from ..utils.proxy import get_proxy
+from ..utils.proxy import get_proxy, proxy_guard
 
 logger = get_logger("pipeline.fofa")
 
@@ -345,13 +345,15 @@ def _query_shenxd(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
     body = urlencode({"query": query, "fofa_ts": str(size)})
 
     for rate_attempt in range(max_rate_limit_retries + 1):
-        resp = sess.post(
-            api_url, data=body,
-            headers={"Content-Type": "application/x-www-form-urlencoded",
-                     "Referer": f"{_proxy_origin()}/fofa/fofa1.php"},
-            timeout=180, proxies=get_proxy(PROXY_ENABLED_FOFA),
-            allow_redirects=False,
-        )
+        proxies = get_proxy(PROXY_ENABLED_FOFA)
+        with proxy_guard(proxies):
+            resp = sess.post(
+                api_url, data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded",
+                         "Referer": f"{_proxy_origin()}/fofa/fofa1.php"},
+                timeout=180, proxies=proxies,
+                allow_redirects=False,
+            )
         text = resp.text or ""
 
         # cookie 失效：302 重定向到登录页
@@ -404,9 +406,11 @@ def _query_official(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
         "fields": "host,ip,port,title",
     }
 
-    resp = requests.get(
-        FOFA_OFFICIAL_API, params=params, timeout=180, proxies=get_proxy(PROXY_ENABLED_FOFA),
-    )
+    proxies = get_proxy(PROXY_ENABLED_FOFA)
+    with proxy_guard(proxies):
+        resp = requests.get(
+            FOFA_OFFICIAL_API, params=params, timeout=180, proxies=proxies,
+        )
     resp.raise_for_status()
     result = resp.json()
 
@@ -428,12 +432,14 @@ def _post_query(query: str, size: int) -> tuple[requests.Response, str]:
     body = urlencode({"action": "fofa_cx", "fofa_yf": query, "fofa_ts": str(size)})
     api_url = config.get("FOFA_API")
     sess = _get_proxy_session()
-    resp = sess.post(
-        api_url, data=body,
-        headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
-        timeout=180, proxies=get_proxy(PROXY_ENABLED_FOFA),
-        allow_redirects=False,
-    )
+    proxies = get_proxy(PROXY_ENABLED_FOFA)
+    with proxy_guard(proxies):
+        resp = sess.post(
+            api_url, data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
+            timeout=180, proxies=proxies,
+            allow_redirects=False,
+        )
     text = resp.text or ""
     ctype = resp.headers.get("Content-Type", "")
     first_char = text.lstrip()[:1]

@@ -19,7 +19,7 @@ from ..config import (
 )
 from ..logging_config import get_logger
 from ..utils.retry import retry
-from ..utils.proxy import get_proxy
+from ..utils.proxy import get_proxy, proxy_guard
 from ..utils.files import write_output
 from .prompts import build_system_prompt, load_examples_by_type, classify_vuln
 from .ocr import ocr_markdown_images, extract_images_base64
@@ -83,16 +83,18 @@ def call_deepseek(messages: list[dict]) -> str:
         "thinking": {"type": "enabled"},
     }
 
-    resp = requests.post(
-        DEEPSEEK_API,
-        json=payload,
-        headers={
-            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
-            "Content-Type": "application/json",
-        },
-        timeout=180,
-        proxies=get_proxy(PROXY_ENABLED_DEEPSEEK),
-    )
+    proxies = get_proxy(PROXY_ENABLED_DEEPSEEK)
+    with proxy_guard(proxies):
+        resp = requests.post(
+            DEEPSEEK_API,
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            timeout=180,
+            proxies=proxies,
+        )
     if resp.status_code != 200:
         raise RuntimeError(f"DeepSeek API {resp.status_code}: {resp.text[:500]}")
     return resp.json()["choices"][0]["message"]["content"]

@@ -18,7 +18,7 @@ from ..config import (
     HUNTER_DELAY, HUNTER_RETRY_DELAY,
 )
 from ..logging_config import get_logger
-from ..utils.proxy import get_proxy
+from ..utils.proxy import get_proxy, proxy_guard
 from .fofa import FofaAsset, _normalize_dedup_key, _parse_url_parts
 
 logger = get_logger("pipeline.hunter")
@@ -134,9 +134,11 @@ def _query_official(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
         max_retries = 3
         data = None
         for attempt in range(max_retries):
+            proxies = get_proxy(PROXY_ENABLED_HUNTER)
             try:
-                resp = requests.get(HUNTER_API, params=params, timeout=30,
-                                    proxies=get_proxy(PROXY_ENABLED_HUNTER))
+                with proxy_guard(proxies):
+                    resp = requests.get(HUNTER_API, params=params, timeout=30,
+                                        proxies=proxies)
                 resp.raise_for_status()
                 data = resp.json()
                 if data.get("code") == 429:
@@ -219,13 +221,15 @@ def _query_proxy(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
         "size": str(size),
     })
 
-    resp = requests.post(
-        HUNTER_PROXY_API,
-        data=body,
-        headers=headers,
-        timeout=180,
-        proxies=get_proxy(PROXY_ENABLED_HUNTER),
-    )
+    proxies = get_proxy(PROXY_ENABLED_HUNTER)
+    with proxy_guard(proxies):
+        resp = requests.post(
+            HUNTER_PROXY_API,
+            data=body,
+            headers=headers,
+            timeout=180,
+            proxies=proxies,
+        )
     resp.raise_for_status()
     result = resp.json()
 

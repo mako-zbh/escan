@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from escan.utils import proxy as proxy_mod
 from escan.utils.proxy import ProxyPool
 
 
@@ -165,3 +166,36 @@ class TestProxyPoolLoading:
     def test_load_from_env_csv(self):
         result = ProxyPool._load_from_env("http://a:8080, http://b:8080 ,,http://c:8080")
         assert result == ["http://a:8080", "http://b:8080", "http://c:8080"]
+
+
+class TestProxyGuard:
+    """proxy_guard 反馈守卫：按请求结果回报代理池。"""
+
+    def test_success_marks_success(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(proxy_mod, "mark_proxy_success", lambda d: calls.append(("success", d)))
+        monkeypatch.setattr(proxy_mod, "mark_proxy_failure", lambda d: calls.append(("failure", d)))
+        pd = {"http": "http://a:8080", "https": "http://a:8080"}
+        with proxy_mod.proxy_guard(pd):
+            pass
+        assert calls == [("success", pd)]
+
+    def test_exception_marks_failure_and_reraises(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(proxy_mod, "mark_proxy_success", lambda d: calls.append(("success", d)))
+        monkeypatch.setattr(proxy_mod, "mark_proxy_failure", lambda d: calls.append(("failure", d)))
+        pd = {"http": "http://a:8080", "https": "http://a:8080"}
+        with pytest.raises(RuntimeError, match="connect failed"):
+            with proxy_mod.proxy_guard(pd):
+                raise RuntimeError("connect failed")
+        assert calls == [("failure", pd)]
+
+    def test_direct_connect_passed_through(self, monkeypatch):
+        """直连 dict（http 为 None）同样回报；实际忽略由 mark_* 内部完成。"""
+        calls = []
+        monkeypatch.setattr(proxy_mod, "mark_proxy_success", lambda d: calls.append(("success", d)))
+        monkeypatch.setattr(proxy_mod, "mark_proxy_failure", lambda d: calls.append(("failure", d)))
+        pd = {"http": None, "https": None}
+        with proxy_mod.proxy_guard(pd):
+            pass
+        assert calls == [("success", pd)]
