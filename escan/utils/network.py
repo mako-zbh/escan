@@ -18,6 +18,58 @@ def is_ipv4(s: str) -> bool:
         return False
 
 
+def is_unsafe_proxy_host(host: str) -> bool:
+    """判断主机名是否为不安全的代理目标（SSRF 防护）。
+
+    阻断：回环（127.0.0.0/8、::1）、链路本地/云元数据（169.254.0.0/16、
+    fe80::/10，含 169.254.169.254）、未指定（0.0.0.0/::）、组播、
+    保留段，以及 localhost / *.localhost / *.local 主机名。
+
+    放行：RFC1918 私网（10/8、172.16/12、192.168/16）与 IPv6 ULA ——
+    局域网代理是代理池的合法使用场景；需要更严格策略时在此收紧。
+
+    非 IP 字面量的域名返回 False；调用方应知晓存在 DNS 重绑定残余风险。
+    """
+    import ipaddress
+
+    host = (host or "").strip().lower()
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # 域名：不做解析判定
+    return (
+        addr.is_loopback
+        or addr.is_link_local
+        or addr.is_unspecified
+        or addr.is_multicast
+        or addr.is_reserved
+    )
+
+
+def validate_proxy_url(url: str) -> str | None:
+    """校验代理 URL 的格式与安全性，返回错误信息；合法时返回 None。
+
+    用于 Web 代理测试接口的 SSRF 防护：仅接受 http/https 且主机
+    非不安全目标（见 is_unsafe_proxy_host）。
+    """
+    from urllib.parse import urlsplit
+
+    if not url or not url.strip():
+        return "代理地址为空"
+    parts = urlsplit(url.strip())
+    if parts.scheme.lower() not in ("http", "https"):
+        return f"仅支持 http/https 代理，收到: {parts.scheme or '(无 scheme)'}"
+    if not parts.hostname:
+        return "代理地址缺少主机名"
+    if is_unsafe_proxy_host(parts.hostname):
+        return f"拒绝不安全的目标地址: {parts.hostname}"
+    return None
+
+
 def extract_host_port(url: str) -> tuple[str, str, int]:
     """从 URL 中提取 (scheme, hostname, port)。
 

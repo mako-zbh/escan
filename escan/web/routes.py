@@ -38,7 +38,7 @@ from ..database.dao import (
     upsert_poc_template,
 )
 from ..logging_config import get_logger
-from ..utils.network import is_ipv4
+from ..utils.network import is_ipv4, validate_proxy_url
 
 from .models import (
     ScanTriggerRequest, ScanTriggerResponse,
@@ -1317,6 +1317,11 @@ async def proxy_test(body: ProxyTestRequest):
     import requests as _requests
 
     url = body.url.strip()
+    # SSRF 防护：仅接受 http/https 且主机非回环/链路本地等不安全目标
+    err = validate_proxy_url(url)
+    if err:
+        return {"url": url, "success": False, "latency_ms": 0, "error": err}
+
     test_urls = ["https://www.baidu.com", "https://httpbin.org/ip"]
     proxy_dict = {"http": url, "https": url}
 
@@ -1368,6 +1373,10 @@ async def proxy_batch_test(body: ProxyBatchTestRequest):
 
     async def _test_one(url: str) -> dict:
         url = url.strip()
+        # SSRF 防护：不安全目标直接判失败，不发起连接
+        err = validate_proxy_url(url)
+        if err:
+            return {"url": url, "success": False, "latency_ms": 0, "error": err}
         proxy_dict = {"http": url, "https": url}
         start = _time.monotonic()
         try:
@@ -1412,6 +1421,10 @@ async def proxy_batch_add(body: ProxyBatchAddRequest):
         test_urls = ["https://www.baidu.com", "https://httpbin.org/ip"]
 
         async def _test_one(url: str) -> dict:
+            # SSRF 防护：不安全目标直接判失败，不发起连接
+            err = validate_proxy_url(url)
+            if err:
+                return {"url": url, "success": False, "latency_ms": 0, "error": err}
             proxy_dict = {"http": url, "https": url}
             start = _time.monotonic()
             try:
