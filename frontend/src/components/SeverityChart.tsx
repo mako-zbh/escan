@@ -13,15 +13,14 @@ export default function SeverityChart({ data }: Props) {
   useEffect(() => {
     if (!chartRef.current) return;
 
-    if (!instanceRef.current) {
-      instanceRef.current = echarts.init(chartRef.current);
-    }
+    const instance = echarts.init(chartRef.current);
+    instanceRef.current = instance;
 
     const chartData = Object.entries(data)
       .filter(([, c]) => c > 0)
       .map(([name, value]) => ({ name, value }));
 
-    instanceRef.current.setOption({
+    instance.setOption({
       tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
       series: [
         {
@@ -40,11 +39,13 @@ export default function SeverityChart({ data }: Props) {
       ],
     });
 
-    const handleResize = () => instanceRef.current?.resize();
+    const handleResize = () => instance.resize();
     window.addEventListener('resize', handleResize);
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      instance.dispose(); // 卸载时释放 echarts 实例
+      instanceRef.current = null;
     };
   }, [data]);
 

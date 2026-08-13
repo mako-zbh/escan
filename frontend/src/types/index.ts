@@ -246,7 +246,7 @@ export interface SSEProgressEvent {
 }
 
 export interface SSELogEvent {
-  id: number;
+  id: number | null;
   step: number | null;
   level: string;
   message: string;

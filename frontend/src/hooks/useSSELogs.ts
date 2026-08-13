@@ -13,7 +13,7 @@ export function useSSELogs(taskId: string | null) {
 
   const url = taskId ? sseUrl(`/scans/${taskId}/logs/stream`) : null;
 
-  const onEvent = useCallback((eventType: string, parsed: any) => {
+  const onEvent = useCallback((eventType: string, parsed: unknown) => {
     if (eventType === 'log') {
       // 保留最近 500 条，避免内存无限增长
       setLogs(prev => [...prev.slice(-499), parsed as SSELogEvent]);

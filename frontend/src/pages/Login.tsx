@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useToast } from '../components/Toast';
+import { useToast } from '../components/toastContext';
 import { login } from '../services/api';
 
 export default function Login() {

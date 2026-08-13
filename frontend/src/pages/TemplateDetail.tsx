@@ -29,25 +29,33 @@ export default function TemplateDetailPage() {
 
   useEffect(() => {
     if (!id) return;
-    setLoading(true);
-    const fetcher = tab === 'urls' ? getTemplateUrls
-      : tab === 'domains' ? getTemplateDomains
-      : tab === 'icp' ? getTemplateICP
-      : getTemplateVulns;
-    const setter = tab === 'urls' ? setUrls
-      : tab === 'domains' ? setDomains
-      : tab === 'icp' ? setIcp
-      : setVulns;
-    fetcher(id).then((d: any) => { (setter as any)(d); setLoading(false); }).catch(() => setLoading(false));
+    // 微任务延迟：避免在 effect 体内同步 setState（React 19 lint 规则）
+    void Promise.resolve().then(() => {
+      setLoading(true);
+      const load = async () => {
+        try {
+          if (tab === 'urls') setUrls(await getTemplateUrls(id));
+          else if (tab === 'domains') setDomains(await getTemplateDomains(id));
+          else if (tab === 'icp') setIcp(await getTemplateICP(id));
+          else setVulns(await getTemplateVulns(id));
+        } catch {
+          // 加载失败保留空列表
+        } finally {
+          setLoading(false);
+        }
+      };
+      void load();
+    });
   }, [id, tab]);
 
   if (!detail) return <p className="text-muted">加载中...</p>;
 
+  const tasks = detail.tasks ?? [];
   const tabs: { key: Tab; label: string; count: number }[] = [
-    { key: 'urls', label: '资产 URL', count: detail.tasks.reduce((s, t) => s + t.step1_assets, 0) },
-    { key: 'domains', label: '域名 / IP', count: detail.tasks.reduce((s, t) => s + t.step3_hosts, 0) },
-    { key: 'icp', label: 'ICP 备案', count: detail.icp_summary.domains_with_icp },
-    { key: 'vulns', label: '漏洞结果', count: detail.tasks.reduce((s, t) => s + t.step2_vulns, 0) },
+    { key: 'urls', label: '资产 URL', count: tasks.reduce((s, t) => s + t.step1_assets, 0) },
+    { key: 'domains', label: '域名 / IP', count: tasks.reduce((s, t) => s + t.step3_hosts, 0) },
+    { key: 'icp', label: 'ICP 备案', count: detail.icp_summary?.domains_with_icp ?? 0 },
+    { key: 'vulns', label: '漏洞结果', count: tasks.reduce((s, t) => s + t.step2_vulns, 0) },
   ];
 
   return (

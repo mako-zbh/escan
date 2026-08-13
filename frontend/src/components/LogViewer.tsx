@@ -28,8 +28,8 @@ export default function LogViewer({ logs, connected, onClose }: Props) {
         </div>
         <div className="log-container">
           {logs.length === 0 && <p className="text-muted">暂无日志...</p>}
-          {logs.map(log => (
-            <div key={log.id} className={`log-line ${levelClass[log.level] || ''}`}>
+          {logs.map((log, idx) => (
+            <div key={`${log.id ?? 'sse'}-${idx}`} className={`log-line ${levelClass[log.level] || ''}`}>
               <span className="log-time">{log.created_at ? new Date(log.created_at).toLocaleTimeString('zh-CN') : ''}</span>
               <span className={`log-level ${levelClass[log.level] || ''}`}>[{log.level}]</span>
               <span className="log-msg">{log.message}</span>

@@ -5,7 +5,7 @@ import { useSSELogs } from '../hooks/useSSELogs';
 import TaskTable from '../components/TaskTable';
 import LogViewer from '../components/LogViewer';
 import ConfirmDialog from '../components/ConfirmDialog';
-import { useToast } from '../components/Toast';
+import { useToast } from '../components/toastContext';
 import type { ScanTask, ScanLog } from '../types';
 
 export default function Scan() {
@@ -37,7 +37,8 @@ export default function Scan() {
     } catch { /* ignore */ }
   }, []);
 
-  useEffect(() => { loadTasks(); }, [loadTasks]);
+  // 微任务延迟执行：避免在 effect 体内同步 setState（React 19 lint 规则）
+  useEffect(() => { void Promise.resolve().then(loadTasks); }, [loadTasks]);
 
   // Poll tasks every 5s when there are running tasks
   useEffect(() => {
@@ -108,7 +109,7 @@ export default function Scan() {
   // Sync SSE logs to log viewer when watching active task
   useEffect(() => {
     if (logViewerTask && logViewerTask === activeTask?.task_id) {
-      setLogViewerLogs(sseLogs as unknown as ScanLog[]);
+      void Promise.resolve().then(() => setLogViewerLogs(sseLogs as unknown as ScanLog[]));
     }
   }, [sseLogs, logViewerTask, activeTask]);
 

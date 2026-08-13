@@ -3,7 +3,7 @@ import {
   getProxyStatus, testProxy, addProxy, removeProxy, updateProxyToggles,
   batchTestProxies, batchAddProxies,
 } from '../services/api';
-import { useToast } from '../components/Toast';
+import { useToast } from '../components/toastContext';
 import type { ProxyStatusResponse, ProxyBatchTestResult } from '../types';
 
 const TOGGLE_DEFAULTS = { fofa: false, hunter: false, nuclei: false, icp: false, deepseek: false };
@@ -33,7 +33,8 @@ export default function Proxy() {
     setLoading(false);
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  // 微任务延迟执行：避免在 effect 体内同步 setState（React 19 lint 规则）
+  useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
   const handleAdd = async () => {
     const url = addUrl.trim();

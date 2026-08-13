@@ -15,7 +15,7 @@ export function useSSE(taskId: string | null) {
   const url = taskId ? sseUrl(`/scans/${taskId}/stream`) : null;
 
   // handlers 用 useCallback 稳定引用（useSSEStream 内部存 ref，但仍传稳定值更安全）
-  const onEvent = useCallback((eventType: string, parsed: any) => {
+  const onEvent = useCallback((eventType: string, parsed: unknown) => {
     if (eventType === 'progress') {
       setData(parsed as SSEProgressEvent);
     }

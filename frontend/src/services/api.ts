@@ -26,8 +26,8 @@ export function getToken(): string | null {
   }
 }
 
-/** 清除 token 并跳转登录页（401 拦截用） */
-function handleUnauthorized() {
+/** 清除 token 并跳转登录页（401 拦截用，SSE hook 复用） */
+export function handleUnauthorized() {
   localStorage.removeItem('escan_jwt');
   if (window.location.pathname !== '/login') {
     window.location.href = '/login';
@@ -44,9 +44,11 @@ function buildHeaders(extra?: HeadersInit): HeadersInit {
 }
 
 async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
+  // 先拆出调用方 headers，再与鉴权/JSON 头合并，避免整体覆盖 Authorization
+  const { headers: extraHeaders, ...rest } = init ?? {};
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: buildHeaders(),
-    ...init,
+    ...rest,
+    headers: buildHeaders(extraHeaders),
   });
   if (res.status === 401) {
     handleUnauthorized();
