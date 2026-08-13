@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { getVulnerabilities, getVulnerabilitiesExport } from '../services/api';
+import { getVulnerabilities, downloadVulnerabilitiesExport } from '../services/api';
 import FilterBar from '../components/FilterBar';
 import Pagination from '../components/Pagination';
 import { severityBadgeClass, formatDateTime } from '../utils/format';
@@ -15,6 +15,7 @@ export default function Vulnerabilities() {
   const [severity, setSeverity] = useState('');
   const [hasIcp, setHasIcp] = useState('');
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -29,18 +30,29 @@ export default function Vulnerabilities() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      await downloadVulnerabilitiesExport({ severity, search, has_icp: hasIcp });
+    } catch (e) {
+      window.alert(`导出失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
         <h2>漏洞概览</h2>
-        <a
-          href={getVulnerabilitiesExport({ severity, search, has_icp: hasIcp })}
+        <button
+          type="button"
           className="btn btn-primary"
-          target="_blank"
-          rel="noopener"
+          onClick={handleExport}
+          disabled={exporting}
         >
-          导出 CSV
-        </a>
+          {exporting ? '导出中...' : '导出 CSV'}
+        </button>
       </div>
 
       <FilterBar

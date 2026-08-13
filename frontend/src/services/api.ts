@@ -158,12 +158,35 @@ export const getVulnerabilities = (
   return fetchJSON<VulnerabilityListResponse>(`/vulnerabilities?${qs}`);
 };
 
-export const getVulnerabilitiesExport = (
+/** 导出漏洞 CSV：fetch + Blob 下载（携带 Authorization 头，支持认证模式） */
+export async function downloadVulnerabilitiesExport(
   params: Record<string, string> = {}
-) => {
+): Promise<void> {
   const qs = new URLSearchParams(params);
-  return `${API_BASE}/vulnerabilities/export?${qs}`;
-};
+  const res = await fetch(`${API_BASE}/vulnerabilities/export?${qs}`, {
+    headers: buildHeaders(),
+  });
+  if (res.status === 401) {
+    handleUnauthorized();
+    throw new Error('登录已过期，请重新登录');
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || err.error || `HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'vulnerabilities.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 // Proxy Pool
 export const getProxyStatus = () =>
