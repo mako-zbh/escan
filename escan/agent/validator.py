@@ -162,54 +162,67 @@ def validate_and_retry(
 ) -> str | None:
     """校验 YAML，校验失败则重新生成。
 
+    校验过程只写临时文件（output_path + ".validate.tmp"），
+    绝不触碰最终输出路径：成功时由调用方（convert_one）原子写入，
+    失败时输出目录不残留无效模板。
+
     Args:
         yaml_content:   初始 YAML 内容
-        output_path:    预期的输出路径
+        output_path:    预期的输出路径（仅用于推导临时文件位置）
         regenerate_fn:  重新生成函数，返回新 YAML 内容
         max_attempts:   最多重新生成次数
 
     Returns:
         最终 YAML 内容，或 None（全部失败时）
     """
-    # 先写入临时文件
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(yaml_content + "\n")
+    # 与 convert_one 的原子写临时文件（.tmp）区分，避免同名冲突
+    tmp_path = output_path + ".validate.tmp"
 
-    for attempt in range(max_attempts + 1):
-        # 前置修复 AI 常见错误再校验
-        yaml_content, pre_log = _preprocess_yaml(yaml_content)
-        if pre_log:
-            with open(output_path, "w", encoding="utf-8") as f:
-                f.write(yaml_content + "\n")
+    def _write_tmp(content: str) -> None:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(content + "\n")
 
-        is_valid, error = validate_yaml(output_path)
-        if is_valid:
-            logger.info("YAML 校验通过: %s", os.path.basename(output_path))
-            return yaml_content
+    try:
+        _write_tmp(yaml_content)
 
-        logger.warning(
-            "YAML 校验失败 (第 %d 次): %s → %s",
-            attempt + 1,
-            os.path.basename(output_path),
-            error[:200],
-        )
+        for attempt in range(max_attempts + 1):
+            # 前置修复 AI 常见错误再校验
+            yaml_content, pre_log = _preprocess_yaml(yaml_content)
+            if pre_log:
+                _write_tmp(yaml_content)
 
-        if attempt < max_attempts:
-            logger.info("重新调用 DeepSeek 生成...")
-            try:
-                yaml_content = regenerate_fn(error)
-                # 将重新生成的内容写回文件，供下一次校验使用
-                with open(output_path, "w", encoding="utf-8") as f:
-                    f.write(yaml_content + "\n")
-            except Exception as e:
-                logger.error("重新生成失败: %s", e)
-        else:
-            logger.error(
-                "YAML 校验 %d 次后仍失败，移至 _failed/: %s",
-                max_attempts + 1,
+            is_valid, error = validate_yaml(tmp_path)
+            if is_valid:
+                logger.info("YAML 校验通过: %s", os.path.basename(output_path))
+                return yaml_content
+
+            logger.warning(
+                "YAML 校验失败 (第 %d 次): %s → %s",
+                attempt + 1,
                 os.path.basename(output_path),
+                error[:200],
             )
-            return None
 
-    return None
+            if attempt < max_attempts:
+                logger.info("重新调用 DeepSeek 生成...")
+                try:
+                    yaml_content = regenerate_fn(error)
+                    _write_tmp(yaml_content)
+                except Exception as e:
+                    logger.error("重新生成失败: %s", e)
+            else:
+                logger.error(
+                    "YAML 校验 %d 次后仍失败，移至 _failed/: %s",
+                    max_attempts + 1,
+                    os.path.basename(output_path),
+                )
+                return None
+
+        return None
+    finally:
+        # 清理校验临时文件；最终路径从未被写入
+        try:
+            os.remove(tmp_path)
+        except FileNotFoundError:
+            pass
