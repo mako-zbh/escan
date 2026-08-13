@@ -7,6 +7,7 @@
 import os
 import subprocess
 import threading
+import time
 from typing import Callable
 
 from ..config import PROXY_ENABLED_NUCLEI
@@ -80,7 +81,8 @@ def scan(
         "-j", "-silent", "-nc",  # -j: JSONL；-silent: 抑制 banner；-nc: 无颜色
     ]
     if severity:
-        cmd.extend(["-s", severity])
+        # -severity 过滤严重度（-s 是 -silent 的缩写，不能用作 severity 过滤）
+        cmd.extend(["-severity", severity])
     if extra_args:
         cmd.extend(extra_args)
 
@@ -106,8 +108,10 @@ def scan(
         bufsize=1,  # 行缓冲
     )
 
-    hit_count = 0
-    stopped = False
+    import json as _json
+    import re as _re
+    # 去除 ANSI 颜色码的正则
+    _ansi_re = _re.compile(r"\x1B\[[0-9;]*[a-zA-Z]")
 
     def _read_stderr() -> None:
         """后台线程：消费 stderr，避免管道写满导致 nuclei 阻塞。"""
@@ -122,14 +126,14 @@ def scan(
     stderr_thread = threading.Thread(target=_read_stderr, daemon=True)
     stderr_thread.start()
 
-    # output_file 由我们手动写入（nuclei 不再用 -o）
-    import json as _json
-    import re as _re
-    # 去除 ANSI 颜色码的正则
-    _ansi_re = _re.compile(r"\x1B\[[0-9;]*[a-zA-Z]")
+    hit_count = 0
+    stopped = False
+    out_lock = threading.Lock()
 
-    assert proc.stdout is not None
-    try:
+    def _read_stdout() -> None:
+        """后台线程：消费 stdout，解析 JSONL 命中并实时落盘。"""
+        nonlocal hit_count
+        assert proc.stdout is not None
         with open(output_file, "w", encoding="utf-8") as out_f:
             for raw in proc.stdout:
                 line = raw.rstrip("\r\n")
@@ -139,37 +143,46 @@ def scan(
                 # 去除 ANSI 颜色码（nuclei 输出可能含颜色码）
                 clean = _ansi_re.sub("", line)
 
-                # 尝试解析 JSONL，提取 URL（nuclei v3 字段名）
-                hit_url = clean
+                # 解析 JSONL，提取 URL（nuclei v3 字段名）
                 try:
                     obj = _json.loads(clean)
-                    hit_url = (
-                        obj.get("matched-at")
-                        or obj.get("matched-url")
-                        or obj.get("url")
-                        or obj.get("host")
-                        or clean
-                    )
                 except (_json.JSONDecodeError, ValueError):
-                    pass  # 非 JSON 行（纯文本格式），直接用 clean
+                    # 非 JSON 输出行 → 仅日志，不计入命中
+                    _safe_callback(on_log, "debug", f"nuclei 非 JSON 输出: {clean[:200]}")
+                    continue
+                hit_url = (
+                    obj.get("matched-at")
+                    or obj.get("matched-url")
+                    or obj.get("url")
+                    or obj.get("host")
+                    or clean
+                )
 
-                hit_count += 1
-                out_f.write(hit_url + "\n")
-                out_f.flush()  # 实时落盘，便于其他进程读取
+                with out_lock:
+                    hit_count += 1
+                    out_f.write(hit_url + "\n")
+                    out_f.flush()  # 实时落盘，便于其他进程读取
                 _safe_callback(on_hit, hit_url)
 
-                # 响应停止：尽快终止进程
-                if stop_event is not None and stop_event.is_set():
-                    stopped = True
-                    break
+    stdout_thread = threading.Thread(target=_read_stdout, daemon=True)
+    stdout_thread.start()
+
+    try:
+        # 主线程轮询进程状态：nuclei 长时间无输出时也能响应停止信号
+        while proc.poll() is None:
+            if stop_event is not None and stop_event.is_set():
+                stopped = True
+                proc.terminate()
+                break
+            time.sleep(0.2)
     finally:
         if stopped and proc.poll() is None:
-            proc.terminate()
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
         proc.wait()
+        stdout_thread.join(timeout=5)
         stderr_thread.join(timeout=2)
 
     rc = proc.returncode

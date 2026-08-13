@@ -86,3 +86,58 @@ class TestValidateAndRetryFileBehavior:
         monkeypatch.setattr(validator, "validate_yaml", fake_validate)
         validator.validate_and_retry("id: t\n", output_path, lambda e: "x")
         assert seen["path"] == output_path + ".validate.tmp"
+
+
+class TestPreprocessEscapes:
+    def test_double_quoted_invalid_escape_fixed(self):
+        """双引号字符串中的非法转义被修复。"""
+        yaml = 'id: t\ninfo:\n  name: "bad\\q escape"\n'
+        fixed, log = validator._preprocess_yaml(yaml)
+        assert "invalid-escape" in log
+        assert "\\\\q" in fixed
+
+    def test_single_quoted_regex_untouched(self):
+        """单引号字符串内的反斜杠是字面量，不能被转义修复破坏。"""
+        yaml = "id: t\ninfo:\n  tags: 'app=\"\\d+\"'\n"
+        fixed, log = validator._preprocess_yaml(yaml)
+        assert fixed == yaml
+        assert "invalid-escape" not in log
+
+
+class TestValidateYamlFlags:
+    def test_timeout_returns_false_with_error(self, tmp_path, monkeypatch):
+        f = tmp_path / "t.yaml"
+        f.write_text("id: t\n", encoding="utf-8")
+        monkeypatch.setattr(validator, "find_nuclei", lambda: "/fake/nuclei")
+
+        import subprocess as _sp
+
+        def fake_run(*a, **k):
+            raise _sp.TimeoutExpired(cmd=a[0], timeout=30)
+
+        monkeypatch.setattr(validator.subprocess, "run", fake_run)
+        ok, err = validator.validate_yaml(str(f))
+        assert not ok
+        assert "超时" in err
+
+    def test_unknown_first_flag_falls_back(self, tmp_path, monkeypatch):
+        """第一个 flag 不被识别 → 回退第二个；通过则返回有效。"""
+        f = tmp_path / "t.yaml"
+        f.write_text("id: t\n", encoding="utf-8")
+        monkeypatch.setattr(validator, "find_nuclei", lambda: "/fake/nuclei")
+        calls = []
+
+        class R:
+            def __init__(self, rc, out):
+                self.returncode, self.stdout, self.stderr = rc, out, ""
+
+        def fake_run(cmd, **k):
+            calls.append(cmd[1])
+            if cmd[1] == "-validate":
+                return R(1, "Error: unknown flag: -validate")
+            return R(0, "")
+
+        monkeypatch.setattr(validator.subprocess, "run", fake_run)
+        ok, err = validator.validate_yaml(str(f))
+        assert ok and err == ""
+        assert calls == ["-validate", "-templates-validate"]

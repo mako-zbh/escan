@@ -22,6 +22,23 @@ _PREPROCESS_PATTERNS = [
 
 # 双引号字符串中的非法 YAML 转义
 _INVALID_ESCAPE_RE = re.compile(r'\\([^\\"nrtbf/])')
+# 含反斜杠的单引号字符串（其中反斜杠是字面量，不能被转义修复破坏）
+_SINGLE_QUOTED_WITH_BACKSLASH_RE = re.compile(r"'[^']*\\[^']*'")
+
+
+def _fix_invalid_escapes(content: str) -> tuple[str, bool]:
+    """修复双引号字符串中的非法 YAML 转义，单引号行按字面量跳过。"""
+    changed = False
+    out_lines: list[str] = []
+    for line in content.split("\n"):
+        if _SINGLE_QUOTED_WITH_BACKSLASH_RE.search(line):
+            out_lines.append(line)  # 单引号字符串内的反斜杠是字面量，勿动
+            continue
+        new = _INVALID_ESCAPE_RE.sub(lambda m: "\\\\" + m.group(1), line)
+        if new != line:
+            changed = True
+        out_lines.append(new)
+    return "\n".join(out_lines), changed
 
 
 def _preprocess_yaml(yaml_content: str) -> tuple[str, list[str]]:
@@ -35,11 +52,10 @@ def _preprocess_yaml(yaml_content: str) -> tuple[str, list[str]]:
             log.append("dup-info-or-fence")
             fixed = new
 
-    # 修复双引号字符串中的非法 YAML 转义
+    # 修复双引号字符串中的非法 YAML 转义（单引号行不受影响）
     if re.search(r'\\[^\\"nrtbf/\s]', fixed):
-        old = fixed
-        fixed = _INVALID_ESCAPE_RE.sub(lambda m: '\\\\' + m.group(1), fixed)
-        if fixed != old:
+        fixed, esc_changed = _fix_invalid_escapes(fixed)
+        if esc_changed:
             log.append("invalid-escape")
 
     # 修复 words 列表中 - "key":value 的歧义
@@ -135,22 +151,28 @@ def validate_yaml(filepath: str) -> tuple[bool, str]:
         logger.warning("nuclei 未找到，跳过校验: %s", e)
         return True, ""  # 没有 nuclei 时不阻塞生成
 
-    # nuclei 2.x: -templates-validate, 3.x: -validate
+    # nuclei 2.x: -templates-validate, 3.x: -validate。
+    # 逐个探测：成功即通过；unknown flag 换下一个；真错误立即返回。
     for flag in ("-validate", "-templates-validate"):
-        result = subprocess.run(
-            [nuclei, flag, "-t", filepath],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        try:
+            result = subprocess.run(
+                [nuclei, flag, "-t", filepath],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            return False, f"nuclei 校验超时（>30s）: {filepath}"
         if result.returncode == 0:
-            continue  # 此 flag 存在且成功
-        # 检查是否是 "unknown flag" 错误
-        if any(kw in (result.stderr + result.stdout).lower() for kw in ("unknown flag", "flag provided but not defined")):
-            continue
+            return True, ""  # 此 flag 存在且校验通过
+        combined = (result.stderr + result.stdout).lower()
+        if "unknown flag" in combined or "flag provided but not defined" in combined:
+            continue  # 此版本不支持该 flag，试下一个
         # 真正的校验错误，过滤掉 banner
         return False, _clean_error(result.stderr, result.stdout)
 
+    # 两个 flag 都不被识别（极旧版本 nuclei）→ 无法校验，放行并提示
+    logger.warning("nuclei 不支持 -validate/-templates-validate，跳过模板校验")
     return True, ""
 
 
