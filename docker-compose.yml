@@ -80,6 +80,8 @@ services:
       # --- 运行参数 ---
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       AGENT_CONCURRENCY: ${AGENT_CONCURRENCY:-3}
+      # 容器内必须 0.0.0.0（端口映射依赖）；宿主机直跑时默认 127.0.0.1
+      HOST: "0.0.0.0"
 
       # --- 代理池 ---
       PROXY_STRATEGY: ${PROXY_STRATEGY:-round_robin}

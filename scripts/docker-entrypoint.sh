@@ -67,12 +67,13 @@ else
 fi
 
 # ---- 4. 启动 Uvicorn ----
+# 容器内必须监听 0.0.0.0（docker 端口映射不回环）；宿主机直跑时默认 127.0.0.1
 log "启动 eScan 服务 (http://0.0.0.0:5050)"
 log "API 文档: http://localhost:5050/api/docs"
 
 LOG_LEVEL="${LOG_LEVEL:-INFO}"
 exec uvicorn escan.web.app:app \
-    --host 0.0.0.0 \
+    --host "${HOST:-0.0.0.0}" \
     --port 5050 \
     --log-level "${LOG_LEVEL,,}" \
     --workers 1

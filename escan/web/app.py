@@ -111,6 +111,10 @@ async def lifespan(app: FastAPI):
     _maintenance_thread.start()
     logger.info("后台数据治理已启动（间隔 %ds）", _MAINTENANCE_INTERVAL)
 
+    # 无认证 + 非回环监听的安全告警（依据 config.get("HOST") 实时读取）
+    from .auth import log_auth_bind_warning
+    log_auth_bind_warning(logger)
+
     yield
 
     # 关闭：通知后台线程退出
@@ -155,6 +159,15 @@ app = create_app()
 
 
 def main():
-    """直接启动 FastAPI（兼容旧 launcher 的 subprocess 调用）。"""
+    """直接启动 FastAPI（兼容旧 launcher 的 subprocess 调用）。
+
+    监听地址默认 127.0.0.1（HOST 配置）；无认证时改为 0.0.0.0 会告警。
+    """
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=5050)
+
+    from .. import config as _cfg
+    from .auth import log_auth_bind_warning
+
+    host = _cfg.get("HOST", "127.0.0.1")
+    log_auth_bind_warning(logger)
+    uvicorn.run(app, host=host, port=5050)

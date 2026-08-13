@@ -43,10 +43,14 @@ cd frontend && npm install && cd ..
 python scripts/init_db.py --create
 
 # 启动
-uvicorn escan.web.app:app --host 0.0.0.0 --port 5050
+uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 ```
 
 浏览器打开 `http://localhost:5050`。
+
+> 🔒 默认仅监听本机（`127.0.0.1`）。如需局域网访问：先设置 `ADMIN_PASSWORD`（启用登录认证），
+> 再将 `HOST=0.0.0.0` 写入 `.env.local`。**不要在未设置 `ADMIN_PASSWORD` 的情况下对外监听**——
+> 认证未启用时任何网络可达者都能完全管理服务（启动日志会告警）。
 
 ---
 
@@ -151,6 +155,9 @@ uvicorn escan.web.app:app --host 0.0.0.0 --port 5050
 | `AGENT_CONCURRENCY` | `3` | 批量转换并发数 |
 | `ICP_THREADS` | `2` | ICP 查询并发数 |
 | `AIZHAN_COOKIE` | — | 爱站 Cookie |
+| `HOST` | `127.0.0.1` | Web 监听地址；无 `ADMIN_PASSWORD` 时请勿对外监听（Docker 容器内固定 `0.0.0.0`） |
+| `ADMIN_USERNAME` | `admin` | 管理员用户名 |
+| `ADMIN_PASSWORD` | （空） | 非空即启用 JWT 登录认证（推荐对外部署必设） |
 
 ---
 

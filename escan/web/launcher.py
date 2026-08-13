@@ -48,10 +48,16 @@ def launch():
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
 
-    # 后端 — uvicorn
+    # 后端 — uvicorn（监听地址默认 127.0.0.1，可用 HOST 覆盖）
+    from .. import config as _cfg
+    from .auth import log_auth_bind_warning
+
+    host = _cfg.get("HOST", "127.0.0.1")
+    log_auth_bind_warning(logger)
+
     api = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "escan.web.app:app",
-         "--host", "0.0.0.0", "--port", "5050", "--log-level", "info"],
+         "--host", host, "--port", "5050", "--log-level", "info"],
         stdout=sys.stdout, stderr=sys.stderr,
         env=env,
     )
@@ -92,7 +98,6 @@ def launch():
     if has_fe:
         print(f"  Vite Dev:  http://localhost:5173  （热更新开发服务器）")
     print()
-
     # 监控子进程
     while procs and not shutdown:
         for name in list(procs):

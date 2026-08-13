@@ -65,7 +65,8 @@ Priority: **env var > `.env.local` > `.env` > default**. Files are watched by mt
 
 ## Auth (JWT, single admin)
 
-- `ADMIN_PASSWORD` empty ⇒ auth disabled (anonymous; intended for localhost-only/no-password deploys). Non-empty ⇒ all `/api/*` (except `public_router`) require `Authorization: Bearer <token>`.
+- `ADMIN_PASSWORD` empty ⇒ auth disabled (anonymous). **Default bind is `127.0.0.1` (`HOST` config)** — in no-password mode the service must not listen on a non-loopback address; app startup logs a warning if it does (`web/auth.py::log_auth_bind_warning`). Docker entrypoint pins `HOST=0.0.0.0` (container port mapping requires it) — set `ADMIN_PASSWORD` there.
+- Non-empty ⇒ all `/api/*` (except `public_router`) require `Authorization: Bearer <token>`.
 - `JWT_SECRET` empty ⇒ random per-process secret; **all tokens invalidate on restart**.
 - **SSE endpoints cannot use the `Authorization` header** (EventSource limitation). Use `?token=` query param validated via `require_auth_query(...)`. See `web/sse.py` + `routes.py`.
 

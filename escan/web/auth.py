@@ -98,6 +98,41 @@ def verify_token(token: str) -> str | None:
         return None
 
 
+def is_loopback_host(host: str | None) -> bool:
+    """判断监听地址是否为回环地址（用于无认证部署的安全检查）。"""
+    import ipaddress
+
+    if not host:
+        return False
+    host = host.strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def log_auth_bind_warning(logger, host: str | None = None) -> None:
+    """按认证开关与监听地址输出安全提示（服务启动时调用）。
+
+    认证未启用（ADMIN_PASSWORD 为空）时：
+    - 监听回环地址 → info 提示
+    - 监听非回环地址（如 0.0.0.0）→ warning 告警，任何网络可达者都能完全管理
+    """
+    host = host or _cfg.get("HOST", "127.0.0.1")
+    if is_auth_enabled():
+        return
+    if is_loopback_host(host):
+        logger.info("认证未启用（无密码模式），服务仅监听回环地址 %s", host)
+    else:
+        logger.warning(
+            "认证未启用且监听非回环地址 %s：任何能访问该地址的人都能完全管理本服务。"
+            "请设置 ADMIN_PASSWORD，或将 HOST 改为 127.0.0.1",
+            host,
+        )
+
+
 def require_auth(authorization: str | None = Header(default=None)) -> str:
     """FastAPI 依赖：验证 Authorization: Bearer <token>。
 
