@@ -59,6 +59,20 @@ class TestClassifyVuln:
     def test_default(self):
         assert classify_vuln("未知漏洞类型", "") == "default"
 
+    def test_unauthorized_access_is_auth_bypass(self):
+        """「未授权访问」应判为认证绕过，而非被 info_leak 的「未授」前缀抢走（回归）。"""
+        assert classify_vuln("XX系统未授权访问漏洞", "") == "auth_bypass"
+
+    def test_prompt_module_no_syntax_warning(self):
+        """prompts 模块导入无 SyntaxWarning（raw string 回归）。"""
+        import importlib
+        import warnings
+        import escan.agent.prompts as prompts_mod
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", SyntaxWarning)
+            importlib.reload(prompts_mod)
+
 
 class TestExtractYaml:
     def test_extract_code_block(self):

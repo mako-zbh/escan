@@ -6,7 +6,7 @@ from ..config import POC_DIR
 
 # --- 基础 System Prompt ---
 
-SYSTEM_PROMPT_BASE = """你是一个 Nuclei 模板生成专家。根据漏洞信息和响应截图，生成一个完整的 Nuclei YAML 模板。
+SYSTEM_PROMPT_BASE = r"""你是一个 Nuclei 模板生成专家。根据漏洞信息和响应截图，生成一个完整的 Nuclei YAML 模板。
 
 ## 输出格式要求
 只输出一个 ```yaml 代码块，不要任何额外解释。YAML 结构如下：
@@ -133,8 +133,10 @@ def classify_vuln(title: str, poc: str) -> str:
         ("file_upload", r"文件上传|file.?upload|upload.*(file|shell|马)|multipart/form-data"),
         ("file_read", r"文件(读取|下载|包含|查看)|任意文件|file.?read|path.?traversal|\.\./\.\./|目录遍历"),
         ("ssrf", r"ssrf|服务端请求伪造|server.?side.?request|url\s*=\s*http"),
-        ("info_leak", r"信息(泄露|泄漏|未授)|未授|unauth|info.?leak|配置(泄露|泄漏)|敏感信息|swagger|actuator"),
+        # auth_bypass 必须先于 info_leak：info_leak 的「未授」前缀会抢先把
+        # 「未授权访问」误判为信息泄露
         ("auth_bypass", r"认证绕过|auth.?bypass|越权|未授权访问|登录绕过"),
+        ("info_leak", r"信息(泄露|泄漏)|unauth|info.?leak|配置(泄露|泄漏)|敏感信息|swagger|actuator"),
     ]
 
     for vuln_type, pattern in patterns:
@@ -171,8 +173,13 @@ def load_examples_by_type(vuln_type: str, poc_dir: str = POC_DIR, limit: int = 2
     if not poc_path.is_dir():
         return ""
 
+    # few-shot 示例大小上限：防止超大模板撑爆 prompt
+    _MAX_EXAMPLE_BYTES = 20 * 1024
+
     for f in sorted(poc_path.iterdir()):
         if not f.suffix in (".yaml", ".yml"):
+            continue
+        if f.stat().st_size > _MAX_EXAMPLE_BYTES:
             continue
         name_lower = f.name.lower()
         if keywords and not any(kw in name_lower for kw in keywords):
@@ -185,6 +192,8 @@ def load_examples_by_type(vuln_type: str, poc_dir: str = POC_DIR, limit: int = 2
     if len(examples) < limit:
         for f in sorted(poc_path.iterdir()):
             if not f.suffix in (".yaml", ".yml"):
+                continue
+            if f.stat().st_size > _MAX_EXAMPLE_BYTES:
                 continue
             name_lower = f.name.lower()
             if keywords and any(kw in name_lower for kw in keywords):

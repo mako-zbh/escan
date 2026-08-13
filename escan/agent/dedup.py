@@ -5,6 +5,7 @@
   L2: FOFA tags + 请求路径一致 (95%) — 跳过
   L3: FOFA tags 一致 (80%) — 默认跳过
   L4: 标题相似度 > 0.8 (60%) — 仅警告，不跳过
+  L5: 标题相似度 > 0.9 且标题足够长 — 跳过（短标题不适用，防误杀）
 """
 
 import hashlib
@@ -191,7 +192,7 @@ class DedupIndex:
         name = self._extract(text, r"^\s*name:\s*(.+)") or ""
         tags = self._extract(text, r"^\s*tags:\s*(.+)") or ""
         method = self._extract(text, r"^\s*(?:-\s*)?method:\s*(.+)") or "GET"
-        path = self._extract(text, r'^\s*(?:-\s*)?"\s*\{\{BaseURL\}\}(.+?)"') or ""
+        path = self._extract(text, r'^\s*(?:-\s*)(?:"|\')?\s*\{\{BaseURL\}\}([^"\'\s]+)(?:"|\')?\s*$') or ""
 
         cve_list = list(set(re.findall(r"CVE-\d{4}-\d{4,}", name + " " + text)))
 
@@ -367,7 +368,7 @@ def check_dedup(md_content: str, index: DedupIndex) -> dict:
             )
             return result
 
-    # L4: 标题相似度（仅提示，不跳过）
+    # L4/L5: 标题相似度
     if feats["title"]:
         best_score = 0
         best_tid = ""
@@ -377,26 +378,33 @@ def check_dedup(md_content: str, index: DedupIndex) -> dict:
                 best_score = score
                 best_tid = tid
 
-        if best_score > 0.90:
+        # L5 跳过要求双方标题足够长：短中文标题（"XX系统 SQL注入漏洞"）
+        # 的 ratio 极易虚高，误跳过不同产品的新漏洞；短标题降级为 L4 仅警告
+        _MIN_TITLE_SKIP_LEN = 10
+        if best_tid:
             entry = index.by_id[best_tid]
-            result.update(
-                level=MATCH_TITLE_HIGH,
-                level_name=LEVEL_NAMES[MATCH_TITLE_HIGH],
-                matched_id=best_tid,
-                matched_file=entry["file"],
-                reason=f"标题相似度 {best_score:.0%}: '{feats['title'][:40]}' ≈ '{entry['name'][:40]}' → {best_tid}",
-            )
-            return result
-        if best_score > 0.8:
-            entry = index.by_id[best_tid]
-            result.update(
-                level=MATCH_TITLE,
-                level_name=LEVEL_NAMES[MATCH_TITLE],
-                matched_id=best_tid,
-                matched_file=entry["file"],
-                reason=f"标题相似度 {best_score:.0%}: '{feats['title'][:40]}' ≈ '{entry['name'][:40]}' → {best_tid}",
-            )
-            return result
+            if (
+                best_score > 0.90
+                and len(feats["title"]) >= _MIN_TITLE_SKIP_LEN
+                and len(entry["name"]) >= _MIN_TITLE_SKIP_LEN
+            ):
+                result.update(
+                    level=MATCH_TITLE_HIGH,
+                    level_name=LEVEL_NAMES[MATCH_TITLE_HIGH],
+                    matched_id=best_tid,
+                    matched_file=entry["file"],
+                    reason=f"标题相似度 {best_score:.0%}: '{feats['title'][:40]}' ≈ '{entry['name'][:40]}' → {best_tid}",
+                )
+                return result
+            if best_score > 0.8:
+                result.update(
+                    level=MATCH_TITLE,
+                    level_name=LEVEL_NAMES[MATCH_TITLE],
+                    matched_id=best_tid,
+                    matched_file=entry["file"],
+                    reason=f"标题相似度 {best_score:.0%}: '{feats['title'][:40]}' ≈ '{entry['name'][:40]}' → {best_tid}",
+                )
+                return result
 
     return result
 

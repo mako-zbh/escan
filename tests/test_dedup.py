@@ -14,6 +14,7 @@ from escan.agent.dedup import (
     MATCH_FOFA_PATH,
     MATCH_FOFA,
     MATCH_TITLE,
+    MATCH_TITLE_HIGH,
     MATCH_NONE,
 )
 
@@ -178,6 +179,71 @@ class TestCheckDedup:
             "/api/login HTTP/1.1", "/api/other HTTP/1.1"
         )
         match = check_dedup(md_similar_title, index)
-        # 应该是 L4（标题相似）或 NONE
-        assert match["level"] in (MATCH_TITLE, MATCH_NONE)
-        assert not should_skip(match)  # L4 不跳过
+        # 该固定样例 ratio 恰为 0.80：L4 条件为严格 >0.8，故结果是 NONE
+        # （断言覆盖边界行为本身，保持确定性）
+        assert match["level"] == MATCH_NONE
+        assert not should_skip(match)
+
+    def test_l5_short_title_downgraded(self, tmp_path):
+        """短标题（<10 字符）即使 ratio 极高也不跳过（防误杀回归）。"""
+        yaml = """id: prod-a-sqli
+info:
+  name: A系统SQL注入
+  tags: body="pattern-a"
+requests:
+  - method: GET
+    path:
+      - "{{BaseURL}}/a"
+"""
+        f = tmp_path / "a.yaml"
+        f.write_text(yaml, encoding="utf-8")
+        index = DedupIndex(str(tmp_path))
+
+        md = """# B系统SQL注入
+
+## Fofa语法
+body="pattern-b"
+
+## 漏洞POC
+| GET /b HTTP/1.1 |
+"""
+        match = check_dedup(md, index)
+        assert match["level"] in (MATCH_TITLE, MATCH_NONE)  # 降级为仅警告/无匹配
+        assert not should_skip(match)
+
+    def test_l5_long_title_skips(self, tmp_path):
+        """长标题且高度相似 → L5 跳过。"""
+        yaml = """id: prod-long-sqli
+info:
+  name: 某企业内部办公系统SQL注入漏洞
+  tags: body="pattern-a"
+requests:
+  - method: GET
+    path:
+      - "{{BaseURL}}/a"
+"""
+        f = tmp_path / "a.yaml"
+        f.write_text(yaml, encoding="utf-8")
+        index = DedupIndex(str(tmp_path))
+
+        md = """# 某企业内部办公系统SQL注入漏洞
+
+## Fofa语法
+body="pattern-b"
+
+## 漏洞POC
+| GET /b HTTP/1.1 |
+"""
+        match = check_dedup(md, index)
+        assert match["level"] == MATCH_TITLE_HIGH
+        assert should_skip(match)
+
+    def test_path_extraction_single_quote(self, tmp_path):
+        """单引号包裹的 {{BaseURL}} 路径同样被提取（path 正则扩展回归）。"""
+        yaml_sq = SAMPLE_YAML.replace(
+            '"{{BaseURL}}/api/login"', "'{{BaseURL}}/api/login'"
+        )
+        f = tmp_path / "sq.yaml"
+        f.write_text(yaml_sq, encoding="utf-8")
+        index = DedupIndex(str(tmp_path))
+        assert index.by_id["test-sqli"]["path"] == "/api/login"
