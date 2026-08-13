@@ -42,9 +42,9 @@ COPY scripts/ scripts/
 
 # 复制前端构建产物
 # 标准模式：从容器内 frontend-builder 阶段复制（需构建环境能访问 npm registry）
-# COPY --from=frontend-builder /app/frontend/dist/ frontend/dist/
-# 离线模式：构建环境无法访问 npm registry 时，宿主机预构建 frontend/dist 后使用此行
-COPY frontend/dist/ frontend/dist/
+COPY --from=frontend-builder /app/frontend/dist/ frontend/dist/
+# 离线模式：构建环境无法访问 npm registry 时，宿主机先 `cd frontend && npm run build`，
+# 并将下行替换为 `COPY frontend/dist/ frontend/dist/`，同时从 .dockerignore 移除 `frontend/dist/`
 
 # 入口脚本：下载 nuclei（失败不阻断启动）
 RUN chmod +x scripts/docker-entrypoint.sh scripts/download_nuclei.sh
