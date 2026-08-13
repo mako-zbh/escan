@@ -33,6 +33,10 @@ def _load_dotenv(overwrite: bool = False) -> None:
     Args:
         overwrite: True 时覆盖已有环境变量（热重载用），
                    False 时仅补充缺失值（首次加载）。
+
+    注意：overwrite 模式也不会覆盖「进程启动时由外部（shell / docker -e
+    / launcher）提供的环境变量」（见 _external_env 快照），保证热重载后
+    优先级约定依然成立。
     """
     global _env_file_mtimes
     from dotenv import dotenv_values
@@ -48,7 +52,9 @@ def _load_dotenv(overwrite: bool = False) -> None:
             if value is None:  # 值为空的键跳过
                 continue
             if overwrite:
-                os.environ[key] = value
+                # 外部注入的环境变量保持最高优先级，不被文件覆盖
+                if key not in _external_env:
+                    os.environ[key] = value
             elif not os.environ.get(key):  # 空字符串视为未设置，允许 .env.local 覆盖
                 os.environ[key] = value
 
@@ -83,13 +89,17 @@ def _check_reload() -> bool:
 
 
 # 首次加载（仅补充缺失值，不覆盖环境变量）
+# 在此之前对「外部环境变量」做快照：热重载时这些键保持最高优先级，
+# 防止 .env/.env.local 写操作（如 PUT /api/config）劫持真实进程环境变量。
+_external_env: frozenset[str] = frozenset(os.environ)
 _load_dotenv(overwrite=False)
 
 
 def reload_env() -> None:
-    """强制重新加载 .env / .env.local，覆盖所有已有环境变量。
+    """强制重新加载 .env / .env.local（覆盖所有非外部来源的环境变量）。
 
     修改文件后调用此函数立即生效，无需重启进程。
+    进程启动时由外部注入的环境变量（shell / docker -e）不会被覆盖。
     """
     _load_dotenv(overwrite=True)
 
