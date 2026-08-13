@@ -7,6 +7,7 @@
 
 import re
 import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,10 @@ from typing import Any
 import yaml
 
 from ..config import ROOT_DIR
+
+# 进程内写锁：add_entry 的「读-改-写」在同一进程内串行化
+# （跨进程并发写不在防护范围内，本项目为单进程模型）
+_store_lock = threading.Lock()
 
 
 def _get_store_path() -> Path:
@@ -148,7 +153,7 @@ def load() -> list[dict[str, Any]]:
 
 
 def save(entries: list[dict[str, Any]]) -> None:
-    """将记录列表写入 FOFA 查询文件（按 created_at 排序）。"""
+    """将记录列表写入 FOFA 查询文件（按 created_at 排序，原子写）。"""
     entries = sorted(entries, key=lambda e: e.get("created_at", ""))
     _get_store_path().parent.mkdir(parents=True, exist_ok=True)
     yaml_str = yaml.dump(
@@ -165,7 +170,10 @@ def save(entries: list[dict[str, Any]]) -> None:
         "# created_at: 创建时间\n"
         "\n"
     )
-    _get_store_path().write_text(header + yaml_str, encoding="utf-8")
+    # 先写临时文件再 rename，崩溃/中断不会留下半写文件
+    tmp_path = _get_store_path().with_suffix(".yaml.tmp")
+    tmp_path.write_text(header + yaml_str, encoding="utf-8")
+    os.replace(tmp_path, _get_store_path())
 
 
 def add_entry(
@@ -178,6 +186,7 @@ def add_entry(
 
     若已存在同 template_id 的记录则更新，否则追加到末尾。
     fofa_query 为空时跳过。
+    进程内并发安全（_store_lock 串行化读-改-写）。
     """
     if not fofa_query or not fofa_query.strip():
         return
@@ -192,15 +201,16 @@ def add_entry(
         "created_at": created_at,
     }
 
-    entries = load()
-    for i, e in enumerate(entries):
-        if e.get("template_id") == template_id:
-            entries[i] = entry
-            save(entries)
-            return
+    with _store_lock:
+        entries = load()
+        for i, e in enumerate(entries):
+            if e.get("template_id") == template_id:
+                entries[i] = entry
+                save(entries)
+                return
 
-    entries.append(entry)
-    save(entries)
+        entries.append(entry)
+        save(entries)
 
 
 def get_fofa_by_template_id(template_id: str) -> str | None:

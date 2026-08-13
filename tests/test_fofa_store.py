@@ -5,6 +5,7 @@ derive_fingerprint_from_id 的常见指纹推导。纯文件 + monkeypatch，无
 """
 
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,26 @@ class TestLookup:
         assert fofa_store.get_fofa_by_fingerprint("finger-a") == 'app="nginx"'
         assert fofa_store.get_fofa_by_fingerprint("") is None
         assert fofa_store.get_fofa_by_fingerprint("missing") is None
+
+
+class TestConcurrency:
+    def test_concurrent_add_entry_no_lost_update(self, store_path):
+        """并发 add_entry 不丢更新、不损坏文件（锁 + 原子写回归）。"""
+
+        def worker(i):
+            fofa_store.add_entry(
+                f"tpl-{i}", f"fp-{i}", f'app="v{i}"', "2026-01-01T00:00:00"
+            )
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        entries = fofa_store.load()
+        assert {e["template_id"] for e in entries} == {f"tpl-{i}" for i in range(20)}
+        assert not store_path.with_suffix(".yaml.tmp").exists()  # 无残留临时文件
 
 
 class TestDeriveFingerprint:

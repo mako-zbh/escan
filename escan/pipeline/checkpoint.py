@@ -7,6 +7,7 @@
 """
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,10 +42,12 @@ def load_checkpoint_file(out_dir: Path) -> dict | None:
 
 
 def save_checkpoint_file(out_dir: Path, data: dict) -> None:
-    """写入 checkpoint.json。"""
+    """写入 checkpoint.json（原子写：临时文件 + rename）。"""
     cp_path = _checkpoint_path(out_dir)
     cp_path.parent.mkdir(parents=True, exist_ok=True)
-    cp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = cp_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, cp_path)
 
 
 # --- DB 读写 ---
@@ -109,7 +112,11 @@ def init_checkpoint(out_dir: Path, scan_type: str, engine: str,
 
 
 def load_checkpoint(out_dir: Path, task_id: str | None = None) -> dict | None:
-    """加载断点：DB → 文件 → 推断。"""
+    """加载断点：DB → 文件。
+
+    推断（infer_checkpoint）由调用方显式执行（需要 scan_type/engine/
+    poc_path 上下文，本函数无法代劳）。
+    """
     # 1. 优先 DB
     if task_id:
         db_data = load_checkpoint_from_db(task_id)
@@ -123,7 +130,6 @@ def load_checkpoint(out_dir: Path, task_id: str | None = None) -> dict | None:
         logger.info("断点加载 (文件): %s", out_dir.name)
         return file_data
 
-    # 3. 推断
     return None
 
 
@@ -135,8 +141,11 @@ def save_checkpoint(out_dir: Path, data: dict) -> None:
 
 
 def mark_step_started(out_dir: Path, task_id: str | None, step: int) -> None:
-    """标记步骤开始执行。"""
-    data = load_checkpoint_file(out_dir)
+    """标记步骤开始执行。
+
+    task_id 存在时优先从 DB 加载（避免用陈旧文件状态回退 DB 进度）。
+    """
+    data = load_checkpoint(out_dir, task_id)
     if not data:
         return
     key = _STEP_NAMES[step]
@@ -147,8 +156,8 @@ def mark_step_started(out_dir: Path, task_id: str | None, step: int) -> None:
 
 
 def mark_step_completed(out_dir: Path, task_id: str | None, step: int) -> None:
-    """标记步骤已完成。"""
-    data = load_checkpoint_file(out_dir)
+    """标记步骤已完成（DB 优先加载，见 mark_step_started）。"""
+    data = load_checkpoint(out_dir, task_id)
     if not data:
         return
     data[_STEP_NAMES[step]] = "completed"
@@ -158,8 +167,8 @@ def mark_step_completed(out_dir: Path, task_id: str | None, step: int) -> None:
 
 def mark_step4_template_done(out_dir: Path, task_id: str | None,
                               template_name: str) -> None:
-    """Step 4 中标记单个模板已完成。"""
-    data = load_checkpoint_file(out_dir)
+    """Step 4 中标记单个模板已完成（DB 优先加载）。"""
+    data = load_checkpoint(out_dir, task_id)
     if not data:
         return
     done = data.setdefault("step4_templates", [])

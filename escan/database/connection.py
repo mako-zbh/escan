@@ -21,6 +21,8 @@ _pool: ThreadedConnectionPool | None = None
 _pool_state: str | None = None
 _last_fail_ts: float = 0.0
 _RETRY_INTERVAL = 10.0  # 建池失败后，至少间隔 N 秒才重试
+# 懒初始化锁：并发首次调用只允许一个线程建池
+_init_lock = __import__("threading").Lock()
 
 
 def _is_configured() -> bool:
@@ -32,6 +34,8 @@ def _ensure_pool() -> ThreadedConnectionPool | None:
 
     建池失败不会永久放弃：记录失败时间，下次调用若已过 _RETRY_INTERVAL
     则重试，使 DB 恢复后能自愈。
+
+    线程安全：整个初始化路径由 _init_lock 保护，并发首次调用不会重复建池。
     """
     global _pool, _pool_state, _last_fail_ts
 
@@ -45,31 +49,36 @@ def _ensure_pool() -> ThreadedConnectionPool | None:
     if _pool_state == "skipped":
         return None
 
-    # 建池失败过：退避窗口内直接返回 None，不重试
-    if _pool_state == "failed":
-        if time.monotonic() - _last_fail_ts < _RETRY_INTERVAL:
+    with _init_lock:
+        # 双重检查：等待锁期间其他线程可能已建池
+        if _pool_state == "ok":
+            return _pool
+
+        # 建池失败过：退避窗口内直接返回 None，不重试
+        if _pool_state == "failed":
+            if time.monotonic() - _last_fail_ts < _RETRY_INTERVAL:
+                return None
+            logger.info("重试数据库连接...")
+
+        try:
+            kwargs = dict(
+                minconn=2, maxconn=20,
+                host=DB_HOST, port=DB_PORT,
+                dbname=DB_NAME, user=DB_USER,
+                connect_timeout=5,
+            )
+            if DB_PASSWORD:
+                kwargs["password"] = DB_PASSWORD
+            _pool = ThreadedConnectionPool(**kwargs)
+            _pool_state = "ok"
+            logger.info("数据库连接池已就绪: %s:%s/%s", DB_HOST, DB_PORT, DB_NAME)
+        except Exception as e:
+            _pool_state = "failed"
+            _last_fail_ts = time.monotonic()
+            logger.warning("数据库连接失败: %s，%ds 后重试", e, int(_RETRY_INTERVAL))
             return None
-        logger.info("重试数据库连接...")
 
-    try:
-        kwargs = dict(
-            minconn=2, maxconn=20,
-            host=DB_HOST, port=DB_PORT,
-            dbname=DB_NAME, user=DB_USER,
-            connect_timeout=5,
-        )
-        if DB_PASSWORD:
-            kwargs["password"] = DB_PASSWORD
-        _pool = ThreadedConnectionPool(**kwargs)
-        _pool_state = "ok"
-        logger.info("数据库连接池已就绪: %s:%s/%s", DB_HOST, DB_PORT, DB_NAME)
-    except Exception as e:
-        _pool_state = "failed"
-        _last_fail_ts = time.monotonic()
-        logger.warning("数据库连接失败: %s，%ds 后重试", e, int(_RETRY_INTERVAL))
-        return None
-
-    return _pool
+        return _pool
 
 
 def get_connection():
@@ -85,8 +94,12 @@ def get_connection():
 
 
 def put_connection(conn):
-    """归还连接到池。"""
-    pool = _ensure_pool()
+    """归还连接到池。
+
+    直接使用模块级 _pool（不再触发懒初始化：归还时若池已被替换/失效，
+    连接会随旧池一起被 GC，避免 _ensure_pool 返回 None 时静默泄漏）。
+    """
+    pool = _pool
     if pool is not None and conn is not None:
         try:
             pool.putconn(conn)

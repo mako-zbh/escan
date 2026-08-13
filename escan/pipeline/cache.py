@@ -6,6 +6,8 @@
 
 import hashlib
 import json
+import os
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -18,6 +20,9 @@ CACHE_FILE = Path(OUTPUT_DIR) / "scanned.json"
 ASSET_TTL_HOURS = 24
 NUCLEI_RESULTS_KEY = "nuclei"
 ASSET_RESULTS_KEYS = {"fofa": "fofa", "hunter": "hunter"}
+
+# 文件缓存的读-改-写锁（进程内）
+_cache_lock = threading.Lock()
 
 
 def _hash(s: str) -> str:
@@ -36,10 +41,13 @@ def _load_file_cache() -> dict:
 
 
 def _save_file_cache(data: dict) -> None:
+    """原子写缓存文件（先写临时文件再 rename，避免并发/中断写坏 JSON）。"""
     CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE_FILE.write_text(
+    tmp = CACHE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    os.replace(tmp, CACHE_FILE)
 
 
 def _asset_cache_key(engine: str) -> str:
@@ -92,15 +100,16 @@ def set_cached_assets(tag: str, assets: list[str], engine: str = "fofa") -> None
         if cur is not None:
             db_set(cur, query_hash, tag, assets, engine)
 
-    # 2. 同时写入文件（兼容性）
-    cache = _load_file_cache()
-    engine_key = _asset_cache_key(engine)
-    cache.setdefault(engine_key, {})
-    cache[engine_key][query_hash] = {
-        "ts": datetime.now(timezone.utc).isoformat(),
-        "assets": assets,
-    }
-    _save_file_cache(cache)
+    # 2. 同时写入文件（兼容性）—— 读-改-写串行化
+    with _cache_lock:
+        cache = _load_file_cache()
+        engine_key = _asset_cache_key(engine)
+        cache.setdefault(engine_key, {})
+        cache[engine_key][query_hash] = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "assets": assets,
+        }
+        _save_file_cache(cache)
 
 
 def get_scan_stats() -> dict:
