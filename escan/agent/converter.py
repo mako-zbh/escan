@@ -242,15 +242,18 @@ def _inject_fingerprint(yaml_content: str, fingerprint: str) -> str:
     tags_line = f"tags: {fingerprint}"
     result = re.sub(
         r'^(\s*)tags\s*:\s*.*$',
-        rf'\1{tags_line}',
+        lambda m: f"{m.group(1)}{tags_line}",
         yaml_content,
         count=1,
         flags=re.MULTILINE,
     )
     if result == yaml_content:
+        # 无 tags 行：在 info: 下插入。
+        # 用 lambda 替换而非模板字符串，避免 fingerprint 中的反斜杠
+        # 被 re.sub 当作替换语法解释（\1/\g<1> 等）。
         result = re.sub(
             r'^(\s*info:\s*\n)',
-            rf'\1\g<1>  {tags_line}\n',
+            lambda m: f"{m.group(1)}  {tags_line}\n",
             yaml_content,
             count=1,
             flags=re.MULTILINE,

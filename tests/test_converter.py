@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from escan.agent.converter import parse_markdown, extract_yaml, _inject_tags
+from escan.agent.converter import parse_markdown, extract_yaml, _inject_tags, _inject_fingerprint
 from escan.agent.prompts import classify_vuln
 
 
@@ -121,3 +121,36 @@ class TestInjectTags:
         yaml = "id: test\ninfo:\n  name: Vuln\n"
         result = _inject_tags(yaml, "body='test'")
         assert result == yaml
+
+
+class TestInjectFingerprint:
+    def test_replace_existing_tags(self):
+        """已有 tags 行 → 替换为指纹"""
+        yaml = "id: test\ninfo:\n  name: Vuln\n  tags: cve,sqli\n"
+        result = _inject_fingerprint(yaml, "bigant-im")
+        assert "tags: bigant-im" in result
+        assert "cve,sqli" not in result
+
+    def test_insert_after_info_single_info_key(self):
+        """无 tags 行 → 在 info: 下插入，且不得出现第二个 info:（回归双 info bug）"""
+        yaml = "id: test\ninfo:\n  name: Vuln\n  severity: high\n"
+        result = _inject_fingerprint(yaml, "bigant-im")
+        assert result.count("info:") == 1
+        assert "tags: bigant-im" in result
+        # 校验 YAML 可解析且 info 为单键 dict
+        import yaml as _yaml
+        doc = _yaml.safe_load(result)
+        assert isinstance(doc["info"], dict)
+        assert doc["info"]["tags"] == "bigant-im"
+
+    def test_fingerprint_with_backslash_is_literal(self):
+        """指纹含反斜杠时按字面写入，不被 re.sub 当替换语法解释"""
+        yaml = "id: test\ninfo:\n  name: Vuln\n  tags: old\n"
+        result = _inject_fingerprint(yaml, r"foo\bar\1")
+        assert r"tags: foo\bar\1" in result
+        assert "old" not in result.split("tags:")[1]
+
+    def test_no_tags_and_no_info_unmodified(self):
+        """既无 tags 也无 info → 保持原样"""
+        yaml = "id: test\nrequests:\n  - method: GET\n"
+        assert _inject_fingerprint(yaml, "bigant-im") == yaml
