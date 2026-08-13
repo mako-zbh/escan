@@ -35,14 +35,15 @@ export function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/** 严重度 → Tailwind 徽章样式（与 shadcn Badge 组合使用） */
 export function severityBadgeClass(severity: string | null): string {
   switch (severity?.toLowerCase()) {
-    case 'critical': return 'badge-critical';
-    case 'high': return 'badge-high';
-    case 'medium': return 'badge-medium';
-    case 'low': return 'badge-low';
-    case 'info': return 'badge-info';
-    default: return 'badge-default';
+    case 'critical': return 'border-red-500/30 bg-red-500/15 text-red-400';
+    case 'high': return 'border-orange-500/30 bg-orange-500/15 text-orange-400';
+    case 'medium': return 'border-yellow-500/30 bg-yellow-500/15 text-yellow-400';
+    case 'low': return 'border-blue-500/30 bg-blue-500/15 text-blue-400';
+    case 'info': return 'border-slate-500/30 bg-slate-500/15 text-slate-400';
+    default: return 'border-border bg-muted/50 text-muted-foreground';
   }
 }
 

@@ -2,6 +2,13 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useToast } from '../components/toastContext';
 import { login } from '../services/api';
+import { Button } from '@/components/ui/button';
+import {
+  Card, CardHeader, CardTitle, CardDescription, CardContent,
+} from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { ShieldHalf, User, Lock, Loader2 } from 'lucide-react';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -29,62 +36,53 @@ export default function Login() {
   };
 
   return (
-    <div style={{
-      display: 'flex', justifyContent: 'center', alignItems: 'center',
-      minHeight: '100vh', background: 'var(--bg-base, #0f1117)',
-    }}>
-      <form onSubmit={handleSubmit} style={{
-        width: 360, padding: 32, borderRadius: 12,
-        background: 'var(--bg-card, #1a1d27)',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
-      }}>
-        <h1 style={{ textAlign: 'center', marginBottom: 24, color: 'var(--text-primary, #e4e6eb)' }}>
-          eScan 登录
-        </h1>
-        <div style={{ marginBottom: 16 }}>
-          <label style={{ display: 'block', marginBottom: 6, fontSize: 13, color: 'var(--text-secondary, #9ca3af)' }}>
-            用户名
-          </label>
-          <input
-            type="text"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            style={inputStyle}
-            autoComplete="username"
-          />
-        </div>
-        <div style={{ marginBottom: 24 }}>
-          <label style={{ display: 'block', marginBottom: 6, fontSize: 13, color: 'var(--text-secondary, #9ca3af)' }}>
-            密码
-          </label>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            style={inputStyle}
-            autoComplete="current-password"
-            autoFocus
-          />
-        </div>
-        <button
-          type="submit"
-          disabled={loading}
-          style={{
-            width: '100%', padding: '10px 0', borderRadius: 6, border: 'none',
-            background: loading ? '#555' : 'var(--accent, #3b82f6)',
-            color: '#fff', fontSize: 15, cursor: loading ? 'not-allowed' : 'pointer',
-          }}
-        >
-          {loading ? '登录中...' : '登录'}
-        </button>
-      </form>
+    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-background via-background to-muted/50 p-4">
+      <Card className="w-full max-w-sm">
+        <CardHeader className="items-center text-center">
+          <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <ShieldHalf className="size-6" />
+          </div>
+          <CardTitle className="text-2xl">eScan</CardTitle>
+          <CardDescription>漏洞扫描工具链</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="username">用户名</Label>
+              <div className="relative">
+                <User className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="username"
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  autoComplete="username"
+                  className="pl-8"
+                />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="password">密码</Label>
+              <div className="relative">
+                <Lock className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="password"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="current-password"
+                  autoFocus
+                  className="pl-8"
+                />
+              </div>
+            </div>
+            <Button type="submit" disabled={loading} className="w-full">
+              {loading && <Loader2 className="size-4 animate-spin" />}
+              {loading ? '登录中...' : '登录'}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
     </div>
   );
 }
-
-const inputStyle: React.CSSProperties = {
-  width: '100%', padding: '10px 12px', borderRadius: 6,
-  border: '1px solid var(--border, #2a2d37)',
-  background: 'var(--bg-input, #0f1117)', color: 'var(--text-primary, #e4e6eb)',
-  fontSize: 14, boxSizing: 'border-box',
-};

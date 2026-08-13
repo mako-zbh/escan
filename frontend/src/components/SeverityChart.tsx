@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import * as echarts from 'echarts';
 import { severityColor } from '../utils/format';
+import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 
 interface Props {
   data: Record<string, number>;
@@ -10,6 +11,8 @@ export default function SeverityChart({ data }: Props) {
   const chartRef = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<echarts.ECharts | null>(null);
 
+  const hasData = Object.values(data).some((count) => count > 0);
+
   useEffect(() => {
     if (!chartRef.current) return;
 
@@ -17,7 +20,7 @@ export default function SeverityChart({ data }: Props) {
     instanceRef.current = instance;
 
     const chartData = Object.entries(data)
-      .filter(([, c]) => c > 0)
+      .filter(([, count]) => count > 0)
       .map(([name, value]) => ({ name, value }));
 
     instance.setOption({
@@ -49,5 +52,20 @@ export default function SeverityChart({ data }: Props) {
     };
   }, [data]);
 
-  return <div ref={chartRef} style={{ width: '100%', height: 320 }} />;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>漏洞等级分布</CardTitle>
+      </CardHeader>
+      <CardContent>
+        {hasData ? (
+          <div ref={chartRef} className="h-[300px] w-full" />
+        ) : (
+          <div className="flex h-[300px] items-center justify-center text-sm text-muted-foreground">
+            暂无漏洞数据
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
 }

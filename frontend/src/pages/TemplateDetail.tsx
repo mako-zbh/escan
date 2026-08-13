@@ -9,8 +9,44 @@ import {
 } from '../services/api';
 import { severityBadgeClass, formatDateTime } from '../utils/format';
 import type { TemplateDetail, Asset, HostEntry, ICPResult, VulnResult } from '../types';
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from '@/components/ui/table';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 type Tab = 'urls' | 'domains' | 'icp' | 'vulns';
+
+function LoadingRows({ cols }: { cols: number }) {
+  return (
+    <>
+      {Array.from({ length: 4 }).map((_, i) => (
+        <TableRow key={i}>
+          <TableCell colSpan={cols} className="p-0">
+            <Skeleton className="h-10 w-full rounded-none" />
+          </TableCell>
+        </TableRow>
+      ))}
+    </>
+  );
+}
+
+function EmptyRow({ cols }: { cols: number }) {
+  return (
+    <TableRow>
+      <TableCell colSpan={cols} className="h-24 text-center text-muted-foreground">
+        暂无数据
+      </TableCell>
+    </TableRow>
+  );
+}
 
 export default function TemplateDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -48,7 +84,15 @@ export default function TemplateDetailPage() {
     });
   }, [id, tab]);
 
-  if (!detail) return <p className="text-muted">加载中...</p>;
+  if (!detail) {
+    return (
+      <div className="flex flex-col gap-4">
+        <Skeleton className="h-8 w-64" />
+        <Skeleton className="h-4 w-96" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
 
   const tasks = detail.tasks ?? [];
   const tabs: { key: Tab; label: string; count: number }[] = [
@@ -58,89 +102,165 @@ export default function TemplateDetailPage() {
     { key: 'vulns', label: '漏洞结果', count: tasks.reduce((s, t) => s + t.step2_vulns, 0) },
   ];
 
+  const handleTabChange = (value: string) => {
+    if (value === 'urls' || value === 'domains' || value === 'icp' || value === 'vulns') {
+      setTab(value);
+    }
+  };
+
   return (
-    <div>
-      <div className="detail-header">
-        <h2>{detail.name}</h2>
-        <span className={`badge ${severityBadgeClass(detail.severity)}`} style={{ fontSize: 14 }}>{detail.severity || '-'}</span>
-      </div>
-      {detail.fofa_query && <p className="text-muted" style={{ marginTop: 4 }}>FOFA: {detail.fofa_query}</p>}
-      {detail.file_path && <p className="text-muted">文件: {detail.file_path}</p>}
-
-      <div className="tabs">
-        {tabs.map(t => (
-          <button key={t.key} className={`tab ${tab === t.key ? 'tab-active' : ''}`} onClick={() => setTab(t.key)}>
-            {t.label} ({t.count})
-          </button>
-        ))}
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight">{detail.name}</h1>
+        <Badge variant="outline" className={severityBadgeClass(detail.severity)}>
+          {detail.severity || '-'}
+        </Badge>
       </div>
 
-      <div className="tab-content">
-        {loading && <p className="text-muted">加载中...</p>}
-        {!loading && tab === 'urls' && (
-          <div className="scroll-table">
-            <table className="table">
-              <thead><tr><th>URL</th><th>Host</th><th>端口</th><th>标题</th><th>ICP 备案</th><th>备案主体</th></tr></thead>
-              <tbody>
-                {urls.map(a => (
-                  <tr key={a.asset_id}>
-                    <td className="fw-mono" title={a.url}>{a.url.length > 80 ? a.url.slice(0, 80) + '...' : a.url}</td>
-                    <td>{a.host || '-'}</td>
-                    <td>{a.port ?? '-'}</td>
-                    <td>{a.title || '-'}</td>
-                    <td>{a.icp_number || '-'}</td>
-                    <td>{a.icp_company || '-'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {!loading && tab === 'domains' && (
-          <table className="table">
-            <thead><tr><th>Host</th><th>类型</th></tr></thead>
-            <tbody>
-              {domains.map(h => (
-                <tr key={h.host_result_id}>
-                  <td className="fw-mono">{h.host}</td>
-                  <td>{h.is_ip ? 'IP' : '域名'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        {!loading && tab === 'icp' && (
-          <table className="table">
-            <thead><tr><th>IP</th><th>域名</th><th>备案号</th><th>备案主体</th><th>数据源</th></tr></thead>
-            <tbody>
-              {icp.map(r => (
-                <tr key={r.icp_result_id}>
-                  <td className="fw-mono">{r.ip_address || '-'}</td>
-                  <td>{r.domain || '-'}</td>
-                  <td>{r.icp_number || '-'}</td>
-                  <td>{r.company || '-'}</td>
-                  <td>{r.source || '-'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        {!loading && tab === 'vulns' && (
-          <table className="table">
-            <thead><tr><th>级别</th><th>URL</th><th>协议</th><th>时间</th></tr></thead>
-            <tbody>
-              {vulns.map(v => (
-                <tr key={v.result_id}>
-                  <td><span className={`badge ${severityBadgeClass(v.severity)}`}>{v.severity || '-'}</span></td>
-                  <td className="fw-mono">{v.matched_url}</td>
-                  <td>{v.protocol || '-'}</td>
-                  <td>{formatDateTime(v.scanned_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+      <div className="space-y-1 text-sm text-muted-foreground">
+        {detail.fofa_query && <p>FOFA: <span className="font-mono">{detail.fofa_query}</span></p>}
+        {detail.file_path && <p>文件: <span className="font-mono">{detail.file_path}</span></p>}
       </div>
+
+      <Tabs value={tab} onValueChange={handleTabChange} className="w-full">
+        <TabsList>
+          {tabs.map(t => (
+            <TabsTrigger key={t.key} value={t.key}>
+              {t.label} ({t.count})
+            </TabsTrigger>
+          ))}
+        </TabsList>
+
+        <Card className="mt-3">
+          <CardContent className="p-0">
+            <TabsContent value="urls">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>URL</TableHead>
+                    <TableHead>Host</TableHead>
+                    <TableHead className="text-right">端口</TableHead>
+                    <TableHead>标题</TableHead>
+                    <TableHead>ICP 备案</TableHead>
+                    <TableHead>备案主体</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <LoadingRows cols={6} />
+                  ) : urls.length === 0 ? (
+                    <EmptyRow cols={6} />
+                  ) : (
+                    urls.map(a => (
+                      <TableRow key={a.asset_id}>
+                        <TableCell className="max-w-[320px]">
+                          <span className="block truncate font-mono" title={a.url}>{a.url}</span>
+                        </TableCell>
+                        <TableCell>{a.host || '-'}</TableCell>
+                        <TableCell className="text-right tabular-nums">{a.port ?? '-'}</TableCell>
+                        <TableCell>{a.title || '-'}</TableCell>
+                        <TableCell>{a.icp_number || '-'}</TableCell>
+                        <TableCell>{a.icp_company || '-'}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TabsContent>
+
+            <TabsContent value="domains">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Host</TableHead>
+                    <TableHead>类型</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <LoadingRows cols={2} />
+                  ) : domains.length === 0 ? (
+                    <EmptyRow cols={2} />
+                  ) : (
+                    domains.map(h => (
+                      <TableRow key={h.host_result_id}>
+                        <TableCell className="font-mono">{h.host}</TableCell>
+                        <TableCell>{h.is_ip ? 'IP' : '域名'}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TabsContent>
+
+            <TabsContent value="icp">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>IP</TableHead>
+                    <TableHead>域名</TableHead>
+                    <TableHead>备案号</TableHead>
+                    <TableHead>备案主体</TableHead>
+                    <TableHead>数据源</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <LoadingRows cols={5} />
+                  ) : icp.length === 0 ? (
+                    <EmptyRow cols={5} />
+                  ) : (
+                    icp.map(r => (
+                      <TableRow key={r.icp_result_id}>
+                        <TableCell className="font-mono">{r.ip_address || '-'}</TableCell>
+                        <TableCell>{r.domain || '-'}</TableCell>
+                        <TableCell>{r.icp_number || '-'}</TableCell>
+                        <TableCell>{r.company || '-'}</TableCell>
+                        <TableCell>{r.source || '-'}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TabsContent>
+
+            <TabsContent value="vulns">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>级别</TableHead>
+                    <TableHead>URL</TableHead>
+                    <TableHead>协议</TableHead>
+                    <TableHead>时间</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <LoadingRows cols={4} />
+                  ) : vulns.length === 0 ? (
+                    <EmptyRow cols={4} />
+                  ) : (
+                    vulns.map(v => (
+                      <TableRow key={v.result_id}>
+                        <TableCell>
+                          <Badge variant="outline" className={severityBadgeClass(v.severity)}>
+                            {v.severity || '-'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="max-w-[320px]">
+                          <span className="block truncate font-mono" title={v.matched_url}>{v.matched_url}</span>
+                        </TableCell>
+                        <TableCell>{v.protocol || '-'}</TableCell>
+                        <TableCell>{formatDateTime(v.scanned_at)}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TabsContent>
+          </CardContent>
+        </Card>
+      </Tabs>
     </div>
   );
 }

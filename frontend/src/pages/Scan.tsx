@@ -1,30 +1,55 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { getTasks, triggerScan, stopScan, resumeScan, deleteScanTask, getScanLogs } from '../services/api';
+import { Play } from 'lucide-react';
+import {
+  getTasks,
+  triggerScan,
+  stopScan,
+  resumeScan,
+  deleteScanTask,
+  getScanLogs,
+} from '../services/api';
 import { useSSE } from '../hooks/useSSE';
 import { useSSELogs } from '../hooks/useSSELogs';
 import TaskTable from '../components/TaskTable';
 import LogViewer from '../components/LogViewer';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { useToast } from '../components/toastContext';
-import type { ScanTask, ScanLog } from '../types';
+import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert';
+import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../components/ui/select';
+import { cn } from '@/lib/utils';
+import type { ScanTask, SSELogEvent } from '../types';
+
+type ScanType = 'categorized' | 'categorized-incremental';
+type Engine = 'fofa' | 'hunter';
 
 export default function Scan() {
   const { showToast } = useToast();
   const [tasks, setTasks] = useState<ScanTask[]>([]);
-  const [scanType, setScanType] = useState('categorized');
-  const [engine, setEngine] = useState('fofa');
+  const [scanType, setScanType] = useState<ScanType>('categorized');
+  const [engine, setEngine] = useState<Engine>('fofa');
   const [poc, setPoc] = useState('');
   const [region, setRegion] = useState('');
   const [assetSize, setAssetSize] = useState('100');
 
   // Polling / SSE
   const activeTask = tasks.find(t => t.status === 'running');
-  const { data: progress } = useSSE(activeTask?.task_id ?? null);
+  const { data: progress, connected: progressConnected } = useSSE(activeTask?.task_id ?? null);
   const { logs: sseLogs, connected: sseConnected } = useSSELogs(activeTask?.task_id ?? null);
 
   // Log viewer state
   const [logViewerTask, setLogViewerTask] = useState<string | null>(null);
-  const [logViewerLogs, setLogViewerLogs] = useState<ScanLog[]>([]);
+  const [logViewerLogs, setLogViewerLogs] = useState<SSELogEvent[]>([]);
   const pollRef = useRef<ReturnType<typeof setInterval>>(undefined);
 
   // Confirm dialog
@@ -48,11 +73,19 @@ export default function Scan() {
     }
   }, [tasks, loadTasks]);
 
+  const handleScanTypeChange = (value: string) => {
+    setScanType(value === 'categorized-incremental' ? 'categorized-incremental' : 'categorized');
+  };
+
+  const handleEngineChange = (value: string) => {
+    setEngine(value === 'hunter' ? 'hunter' : 'fofa');
+  };
+
   const handleTrigger = async () => {
     try {
       const res = await triggerScan({
-        type: scanType as 'categorized' | 'categorized-incremental',
-        engine: engine as 'fofa' | 'hunter',
+        type: scanType,
+        engine,
         poc: poc || undefined,
         region: region || undefined,
         size: parseInt(assetSize, 10) || 100,
@@ -94,8 +127,8 @@ export default function Scan() {
   const handleViewLogs = async (taskId: string) => {
     setLogViewerTask(taskId);
     if (taskId === activeTask?.task_id) {
-      // Use SSE log data
-      setLogViewerLogs(sseLogs as unknown as ScanLog[]);
+      // 使用 SSE 实时日志数据
+      setLogViewerLogs(sseLogs);
     } else {
       try {
         const logs = await getScanLogs(taskId, 0, 500);
@@ -109,51 +142,124 @@ export default function Scan() {
   // Sync SSE logs to log viewer when watching active task
   useEffect(() => {
     if (logViewerTask && logViewerTask === activeTask?.task_id) {
-      void Promise.resolve().then(() => setLogViewerLogs(sseLogs as unknown as ScanLog[]));
+      void Promise.resolve().then(() => setLogViewerLogs(sseLogs));
     }
   }, [sseLogs, logViewerTask, activeTask]);
 
   return (
-    <div>
-      <h2>扫描任务</h2>
-
-      <div className="card" style={{ marginBottom: 24 }}>
-        <h3>启动新扫描</h3>
-        <div className="form-row">
-          <select className="input" value={scanType} onChange={e => setScanType(e.target.value)}>
-            <option value="categorized">分类扫描 (Categorized)</option>
-            <option value="categorized-incremental">增量扫描 (Incremental)</option>
-          </select>
-          <select className="input" value={engine} onChange={e => setEngine(e.target.value)}>
-            <option value="fofa">FOFA</option>
-            <option value="hunter">Hunter</option>
-          </select>
-          <input className="input" placeholder="POC 目录 (可选)" value={poc} onChange={e => setPoc(e.target.value)} />
-          <input className="input" placeholder="地域 (可选, 如 CN/北京)" value={region} onChange={e => setRegion(e.target.value)} style={{ width: 140 }} />
-          <input className="input" type="number" min={1} max={10000} placeholder="资产数" value={assetSize} onChange={e => setAssetSize(e.target.value)} style={{ width: 100 }} title="每模板查询资产数量" />
-          <button className="btn btn-primary" onClick={handleTrigger}>启动扫描</button>
-        </div>
+    <div className="flex flex-col gap-6">
+      <div>
+        <h2 className="text-lg font-semibold">扫描任务</h2>
       </div>
 
-      <h3>任务列表</h3>
+      <Card>
+        <CardHeader>
+          <CardTitle>启动新扫描</CardTitle>
+          <CardDescription>配置扫描类型、引擎与资产数量后启动任务</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label>扫描类型</Label>
+              <Select value={scanType} onValueChange={handleScanTypeChange}>
+                <SelectTrigger className="w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="categorized">分类扫描 (Categorized)</SelectItem>
+                  <SelectItem value="categorized-incremental">增量扫描 (Incremental)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>引擎</Label>
+              <Select value={engine} onValueChange={handleEngineChange}>
+                <SelectTrigger className="w-36">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="fofa">FOFA</SelectItem>
+                  <SelectItem value="hunter">Hunter</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="scan-poc">POC 目录</Label>
+              <Input
+                id="scan-poc"
+                className="w-48"
+                placeholder="可选"
+                value={poc}
+                onChange={e => setPoc(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="scan-region">地域</Label>
+              <Input
+                id="scan-region"
+                className="w-36"
+                placeholder="可选, 如 CN/北京"
+                value={region}
+                onChange={e => setRegion(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="scan-asset-size">资产数</Label>
+              <Input
+                id="scan-asset-size"
+                className="w-28"
+                type="number"
+                min={1}
+                max={10000}
+                placeholder="100"
+                value={assetSize}
+                onChange={e => setAssetSize(e.target.value)}
+                title="每模板查询资产数量"
+              />
+            </div>
+            <Button onClick={handleTrigger}>
+              <Play className="size-4" />
+              启动扫描
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
       {activeTask && progress && (
-        <div className="card" style={{ marginBottom: 16, borderColor: 'var(--primary)' }}>
-          <p className="fw-500">
-            任务 {activeTask.task_id.slice(-8)} 运行中: {progress.message}
-          </p>
-        </div>
+        <Alert className="border-primary/40">
+          <AlertTitle className="flex items-center gap-2">
+            任务 {activeTask.task_id.slice(-8)} 运行中
+            <Badge
+              variant="outline"
+              className={cn(
+                'gap-1.5',
+                progressConnected
+                  ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
+                  : 'border-slate-500/30 bg-slate-500/15 text-slate-400',
+              )}
+            >
+              <span className={cn('size-1.5 rounded-full', progressConnected ? 'bg-emerald-500' : 'bg-slate-500')} />
+              {progressConnected ? '已连接' : '未连接'}
+            </Badge>
+          </AlertTitle>
+          <AlertDescription>{progress.message}</AlertDescription>
+        </Alert>
       )}
-      <TaskTable
-        tasks={tasks}
-        onStop={handleStop}
-        onResume={handleResume}
-        onDelete={handleDelete}
-        onViewLogs={handleViewLogs}
-      />
+
+      <div>
+        <h3 className="mb-2 text-base font-medium">任务列表</h3>
+        <TaskTable
+          tasks={tasks}
+          onStop={handleStop}
+          onResume={handleResume}
+          onDelete={handleDelete}
+          onViewLogs={handleViewLogs}
+        />
+      </div>
 
       {logViewerTask && (
         <LogViewer
-          logs={logViewerLogs as unknown as import('../types').SSELogEvent[]}
+          logs={logViewerLogs}
           connected={logViewerTask === activeTask?.task_id ? sseConnected : false}
           onClose={() => setLogViewerTask(null)}
         />

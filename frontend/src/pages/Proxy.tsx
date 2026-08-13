@@ -4,9 +4,44 @@ import {
   batchTestProxies, batchAddProxies,
 } from '../services/api';
 import { useToast } from '../components/toastContext';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Card, CardHeader, CardTitle, CardDescription, CardContent,
+} from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Separator } from '@/components/ui/separator';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import {
+  Table, TableHeader, TableBody, TableHead, TableRow, TableCell,
+} from '@/components/ui/table';
+import { Textarea } from '@/components/ui/textarea';
+import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
+import {
+  Globe, LoaderCircle, Clock, Trash2, Plus, FlaskConical,
+  CheckCircle2, XCircle, Loader2, Save, ListChecks,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { ProxyStatusResponse, ProxyBatchTestResult } from '../types';
 
-const TOGGLE_DEFAULTS = { fofa: false, hunter: false, nuclei: false, icp: false, deepseek: false };
+type ToggleKey = 'fofa' | 'hunter' | 'nuclei' | 'icp' | 'deepseek';
+type ToggleState = Record<ToggleKey, boolean>;
+
+const TOGGLE_DEFAULTS: ToggleState = {
+  fofa: false, hunter: false, nuclei: false, icp: false, deepseek: false,
+};
+
+const TOGGLE_ITEMS: { key: ToggleKey; label: string; desc: string }[] = [
+  { key: 'fofa', label: 'FOFA 资产查询', desc: 'FOFA API / 代理接口' },
+  { key: 'hunter', label: 'Hunter 资产查询', desc: '奇安信鹰图 API / 代理接口' },
+  { key: 'nuclei', label: 'Nuclei 漏洞扫描', desc: 'nuclei -p 标志' },
+  { key: 'icp', label: 'ICP IP 反查', desc: '爱站 aizhan / ip138' },
+  { key: 'deepseek', label: 'DeepSeek AI', desc: 'POC 模板生成 API' },
+];
 
 export default function Proxy() {
   const { showToast } = useToast();
@@ -21,7 +56,7 @@ export default function Proxy() {
   const [batchTesting, setBatchTesting] = useState(false);
   const [batchAdding, setBatchAdding] = useState(false);
   const [batchResults, setBatchResults] = useState<ProxyBatchTestResult[] | null>(null);
-  const [toggles, setToggles] = useState(TOGGLE_DEFAULTS);
+  const [toggles, setToggles] = useState<ToggleState>(TOGGLE_DEFAULTS);
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -70,12 +105,18 @@ export default function Proxy() {
     setTesting(null);
   };
 
+  const handleTestInput = async () => {
+    const url = addUrl.trim();
+    if (!url) return;
+    await handleTest(url);
+  };
+
   const handleToggleSave = async () => {
     setSaving(true);
     try {
       const body: Record<string, boolean | null> = {};
       for (const [k, v] of Object.entries(toggles)) {
-        body[k] = v ? true : false;
+        body[k] = v;
       }
       await updateProxyToggles(body);
       showToast('开关已保存', 'success');
@@ -120,253 +161,297 @@ export default function Proxy() {
     setBatchAdding(false);
   };
 
-  if (loading) return <p className="text-muted">加载中...</p>;
+  if (loading) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-28 w-full" />
+        <Skeleton className="h-56 w-full" />
+        <Skeleton className="h-64 w-full" />
+        <Skeleton className="h-56 w-full" />
+      </div>
+    );
+  }
 
   const proxies = status?.proxies ?? [];
   const available = status?.available ?? 0;
+  const trimmedAddUrl = addUrl.trim();
+  const singleTest = trimmedAddUrl ? testResult[trimmedAddUrl] : undefined;
+
+  const stats: { icon: LucideIcon; label: string; value: number; tone: string }[] = [
+    { icon: Globe, label: '总数', value: status?.total ?? 0, tone: 'text-foreground' },
+    { icon: LoaderCircle, label: '可用', value: available, tone: 'text-emerald-400' },
+    { icon: Clock, label: '冷却中', value: status?.in_cooldown ?? 0, tone: 'text-amber-400' },
+  ];
 
   return (
-    <div>
-      <h2>代理池管理</h2>
+    <div className="space-y-4">
+      <h1 className="text-xl font-semibold">代理池管理</h1>
 
-      {/* Stats bar */}
-      <div className="stats-grid" style={{ marginBottom: 20 }}>
-        <div className="card" style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: 28, fontWeight: 700, color: 'var(--primary)' }}>{status?.total ?? 0}</div>
-          <div className="text-muted" style={{ fontSize: 12 }}>总数</div>
-        </div>
-        <div className="card" style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: 28, fontWeight: 700, color: 'var(--success)' }}>{available}</div>
-          <div className="text-muted" style={{ fontSize: 12 }}>可用</div>
-        </div>
-        <div className="card" style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: 28, fontWeight: 700, color: status?.in_cooldown ? 'var(--danger)' : 'var(--text-primary)' }}>{status?.in_cooldown ?? 0}</div>
-          <div className="text-muted" style={{ fontSize: 12 }}>冷却中</div>
-        </div>
-        <div className="card" style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>{status?.strategy ?? '-'}</div>
-          <div className="text-muted" style={{ fontSize: 12 }}>策略</div>
-        </div>
-        <div className="card" style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: status?.pool_loaded ? 'var(--success)' : 'var(--text-muted)' }}>
-            {status?.pool_loaded ? '运行中' : '未加载'}
+      {/* ① 池状态概览 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>池状态概览</CardTitle>
+          <CardDescription>当前代理池的运行状态与冷却策略</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-3 gap-3">
+            {stats.map(({ icon: Icon, label, value, tone }) => (
+              <div key={label} className="rounded-lg border border-border/60 bg-muted/40 p-3">
+                <div className="flex items-center gap-1.5 text-muted-foreground">
+                  <Icon className="size-4" />
+                  <span className="text-xs">{label}</span>
+                </div>
+                <div className={cn('mt-2 text-2xl font-semibold', tone)}>{value}</div>
+              </div>
+            ))}
           </div>
-          <div className="text-muted" style={{ fontSize: 12 }}>池状态</div>
-        </div>
-      </div>
-
-      {/* Add proxy */}
-      <div className="card" style={{ marginBottom: 20 }}>
-        <h3>添加代理</h3>
-        <div className="form-row">
-          <input
-            className="input"
-            placeholder="http://host:port 或 socks5://host:port"
-            value={addUrl}
-            onChange={e => setAddUrl(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') handleAdd(); }}
-            style={{ flex: 1 }}
-          />
-          <button className="btn btn-primary" onClick={handleAdd} disabled={!addUrl.trim()}>添加</button>
-        </div>
-      </div>
-
-      {/* Batch add */}
-      <div className="card" style={{ marginBottom: 20 }}>
-        <h3>批量添加代理</h3>
-        <p className="text-muted" style={{ marginBottom: 8, fontSize: 13 }}>
-          每行一个代理 URL，支持 http/https/socks5 协议
-        </p>
-        <textarea
-          className="input"
-          placeholder={`http://user:pass@host:port\nhttp://host:port\nsocks5://host:port`}
-          value={batchInput}
-          onChange={e => setBatchInput(e.target.value)}
-          rows={6}
-          style={{ width: '100%', resize: 'vertical', fontFamily: 'var(--mono)', fontSize: 12 }}
-        />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginTop: 12, flexWrap: 'wrap' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13 }}>
-            <input
-              type="checkbox"
-              checked={testBeforeAdd}
-              onChange={e => setTestBeforeAdd(e.target.checked)}
-            />
-            添加前先验证连通性
-          </label>
-          <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
-            <button
-              className="btn btn-info"
-              onClick={handleBatchTest}
-              disabled={batchUrls.length === 0 || batchTesting}
-            >
-              {batchTesting ? '验证中...' : '批量验证'}
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={handleBatchAdd}
-              disabled={batchUrls.length === 0 || batchAdding}
-            >
-              {batchAdding ? '添加中...' : '批量添加'}
-            </button>
-          </div>
-        </div>
-        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-          共 {batchUrls.length} 个 URL
-        </div>
-
-        {/* Batch results */}
-        {batchResults && batchResults.length > 0 && (
-          <div style={{ marginTop: 16 }}>
-            <table className="table" style={{ fontSize: 12 }}>
-              <thead>
-                <tr>
-                  <th>代理 URL</th>
-                  <th style={{ width: 80 }}>状态</th>
-                  <th style={{ width: 80 }}>延迟</th>
-                  <th>错误</th>
-                </tr>
-              </thead>
-              <tbody>
-                {batchResults.map(r => (
-                  <tr key={r.url}>
-                    <td className="fw-mono">{r.url}</td>
-                    <td>
-                      <span className={`badge ${r.success ? 'badge-high' : 'badge-warning'}`}>
-                        {r.success ? '✓ 可用' : '✗ 失败'}
-                      </span>
-                    </td>
-                    <td>
-                      {r.success ? (
-                        <span style={{ fontFamily: 'var(--mono)', color: 'var(--success)' }}>
-                          {r.latency_ms}ms
-                        </span>
-                      ) : (
-                        <span className="text-muted">-</span>
-                      )}
-                    </td>
-                    <td className="text-muted" style={{ maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {r.error ?? '-'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="text-muted" style={{ fontSize: 12, marginTop: 4 }}>
-              可用: {batchResults.filter(r => r.success).length} / 总计: {batchResults.length}
+          <Separator />
+          <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">策略</span>
+              <span className="font-medium">{status?.strategy ?? '-'}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">冷却时长</span>
+              <span className="font-medium">{status?.cooldown_seconds ?? 0}s</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">最大失败次数</span>
+              <span className="font-medium">{status?.max_failures ?? 0}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">池状态</span>
+              <span className={cn('font-medium', status?.pool_loaded ? 'text-emerald-400' : 'text-muted-foreground')}>
+                {status?.pool_loaded ? '运行中' : '未加载'}
+              </span>
             </div>
           </div>
-        )}
-      </div>
+        </CardContent>
+      </Card>
 
-      {/* Proxy list */}
-      <div className="card" style={{ marginBottom: 20 }}>
-        <h3>
-          代理列表
-          {proxies.length > 0 && (
-            <span className="text-muted" style={{ fontSize: 13, marginLeft: 12 }}>
-              文件: {status?.file_path ?? '-'}
-            </span>
-          )}
-        </h3>
-        {proxies.length === 0 ? (
-          <p className="text-muted">暂无代理 — 请添加代理 URL 或编辑 proxies.txt</p>
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>代理 URL</th>
-                <th>失败次数</th>
-                <th>状态</th>
-                <th>延迟</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {proxies.map(p => {
-                const tr = testResult[p.url];
-                const cool = p.in_cooldown;
-                return (
-                  <tr key={p.url}>
-                    <td className="fw-mono" style={{ fontSize: 12 }}>
-                      {p.url}
-                      {cool && (
-                        <span className="badge badge-warning" style={{ marginLeft: 8 }}>
-                          冷却 {p.cooldown_remaining.toFixed(0)}s
-                        </span>
-                      )}
-                    </td>
-                    <td>{p.failures}</td>
-                    <td>
-                      <span className={`badge ${cool ? 'badge-warning' : 'badge-high'}`}>
-                        {cool ? '冷却中' : '可用'}
-                      </span>
-                    </td>
-                    <td>
-                      {testing === p.url ? (
-                        <span className="text-muted">测试中...</span>
-                      ) : tr ? (
-                        tr.ok ? (
-                          <span style={{ color: 'var(--success)', fontFamily: 'var(--mono)' }}>{tr.ms}ms</span>
+      {/* ② 单个代理 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>添加代理</CardTitle>
+          <CardDescription>输入单个代理 URL，可直接添加或先测试连通性</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex gap-2">
+            <Input
+              placeholder="http://host:port 或 socks5://host:port"
+              value={addUrl}
+              onChange={e => setAddUrl(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') handleAdd(); }}
+              className="flex-1"
+            />
+            <Button onClick={handleAdd} disabled={!trimmedAddUrl}>
+              <Plus className="size-4" />
+              添加
+            </Button>
+            <Button variant="outline" onClick={handleTestInput} disabled={!trimmedAddUrl || testing !== null}>
+              {testing !== null ? <Loader2 className="size-4 animate-spin" /> : <FlaskConical className="size-4" />}
+              测试
+            </Button>
+          </div>
+          {testing === trimmedAddUrl ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              测试中...
+            </div>
+          ) : singleTest ? (
+            singleTest.ok ? (
+              <div className="flex items-center gap-2 text-sm text-emerald-400">
+                <CheckCircle2 className="size-4" />
+                可用 · {singleTest.ms}ms
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 text-sm text-red-400">
+                <XCircle className="mt-0.5 size-4 shrink-0" />
+                <span>失败{singleTest.error ? `：${singleTest.error}` : ''}</span>
+              </div>
+            )
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {/* ③ 批量添加 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>批量添加代理</CardTitle>
+          <CardDescription>每行一个代理 URL，支持 http/https/socks5 协议</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <Textarea
+            placeholder={`http://user:pass@host:port\nhttp://host:port\nsocks5://host:port`}
+            value={batchInput}
+            onChange={e => setBatchInput(e.target.value)}
+            rows={6}
+            className="min-h-28 font-mono text-xs"
+          />
+          <div className="flex flex-wrap items-center gap-4">
+            <Label htmlFor="test-before-add" className="flex items-center gap-2 text-sm font-normal">
+              <Checkbox
+                id="test-before-add"
+                checked={testBeforeAdd}
+                onCheckedChange={(checked) => setTestBeforeAdd(checked === true)}
+              />
+              添加前先验证连通性
+            </Label>
+            <span className="text-xs text-muted-foreground">共 {batchUrls.length} 个 URL</span>
+            <div className="ml-auto flex gap-2">
+              <Button
+                variant="outline"
+                onClick={handleBatchTest}
+                disabled={batchUrls.length === 0 || batchTesting}
+              >
+                {batchTesting ? <Loader2 className="size-4 animate-spin" /> : <ListChecks className="size-4" />}
+                批量验证
+              </Button>
+              <Button
+                onClick={handleBatchAdd}
+                disabled={batchUrls.length === 0 || batchAdding}
+              >
+                {batchAdding ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
+                批量添加
+              </Button>
+            </div>
+          </div>
+
+          {batchResults && batchResults.length > 0 && (
+            <div className="space-y-2">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>代理 URL</TableHead>
+                    <TableHead className="w-20">耗时</TableHead>
+                    <TableHead className="w-24">状态</TableHead>
+                    <TableHead>错误信息</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {batchResults.map(r => (
+                    <TableRow key={r.url}>
+                      <TableCell className="max-w-[280px] truncate font-mono text-xs">{r.url}</TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {r.success ? `${r.latency_ms}ms` : '-'}
+                      </TableCell>
+                      <TableCell>
+                        {r.success ? (
+                          <Badge className="bg-emerald-500/15 text-emerald-400">可用</Badge>
                         ) : (
-                          <span className="text-muted" title={tr.error}>失败</span>
-                        )
-                      ) : (
-                        <span className="text-muted">-</span>
-                      )}
-                    </td>
-                    <td className="table-actions">
-                      <button
-                        className="btn btn-sm btn-info"
-                        onClick={() => handleTest(p.url)}
-                        disabled={testing === p.url}
-                      >
-                        {testing === p.url ? '...' : '测试'}
-                      </button>
-                      <button className="btn btn-sm btn-danger" onClick={() => handleRemove(p.url)}>删除</button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
+                          <Badge className="bg-red-500/15 text-red-400">失败</Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="max-w-[280px] truncate text-xs text-muted-foreground">
+                        {r.error ?? '-'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              <div className="text-xs text-muted-foreground">
+                可用: {batchResults.filter(r => r.success).length} / 总计: {batchResults.length}
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
-      {/* Component toggles */}
-      <div className="card">
-        <h3>组件开关</h3>
-        <p className="text-muted" style={{ marginBottom: 16 }}>
-          启用后对应组件将通过代理池发起请求；ICP 政府查询始终直连。
-        </p>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
-          {[
-            { key: 'fofa', label: 'FOFA 资产查询', desc: 'FOFA API / 代理接口' },
-            { key: 'hunter', label: 'Hunter 资产查询', desc: '奇安信鹰图 API / 代理接口' },
-            { key: 'nuclei', label: 'Nuclei 漏洞扫描', desc: 'nuclei -p 标志' },
-            { key: 'icp', label: 'ICP IP 反查', desc: '爱站 aizhan / ip138' },
-            { key: 'deepseek', label: 'DeepSeek AI', desc: 'POC 模板生成 API' },
-          ].map(({ key, label, desc }) => (
-            <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer' }}>
-              <div className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={(toggles as Record<string, boolean>)[key] ?? false}
-                  onChange={e => setToggles(prev => ({ ...prev, [key]: e.target.checked }))}
+      {/* ④ 代理列表 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>代理列表</CardTitle>
+          {proxies.length > 0 && (
+            <CardDescription>文件: {status?.file_path ?? '-'}</CardDescription>
+          )}
+        </CardHeader>
+        <CardContent>
+          {proxies.length === 0 ? (
+            <p className="text-sm text-muted-foreground">暂无代理 — 请添加代理 URL 或编辑 proxies.txt</p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>代理 URL</TableHead>
+                  <TableHead className="w-24">失败次数</TableHead>
+                  <TableHead className="w-28">状态</TableHead>
+                  <TableHead className="w-16 text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {proxies.map(p => {
+                  const cool = p.in_cooldown;
+                  return (
+                    <TableRow key={p.url}>
+                      <TableCell>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="block max-w-[360px] cursor-default truncate font-mono text-xs">
+                              {p.url}
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>{p.url}</TooltipContent>
+                        </Tooltip>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{p.failures}</TableCell>
+                      <TableCell>
+                        {cool ? (
+                          <Badge className="bg-amber-500/15 text-amber-400">冷却中</Badge>
+                        ) : (
+                          <Badge className="bg-emerald-500/15 text-emerald-400">可用</Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-muted-foreground hover:text-destructive"
+                          onClick={() => handleRemove(p.url)}
+                        >
+                          <Trash2 className="size-4" />
+                          <span className="sr-only">删除</span>
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ⑤ 组件开关 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>组件开关</CardTitle>
+          <CardDescription>启用后对应组件将通过代理池发起请求；ICP 政府查询始终直连。</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            {TOGGLE_ITEMS.map(item => (
+              <div
+                key={item.key}
+                className="flex items-center justify-between gap-4 rounded-lg border border-border/60 px-3 py-2.5"
+              >
+                <div>
+                  <div className="text-sm font-medium">{item.label}</div>
+                  <div className="text-xs text-muted-foreground">{item.desc}</div>
+                </div>
+                <Switch
+                  checked={toggles[item.key]}
+                  onCheckedChange={(checked) => setToggles(prev => ({ ...prev, [item.key]: checked }))}
                 />
-                <span className="toggle-slider" />
               </div>
-              <div>
-                <div style={{ fontWeight: 500 }}>{label}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{desc}</div>
-              </div>
-            </label>
-          ))}
-        </div>
-        <button className="btn btn-primary" onClick={handleToggleSave} disabled={saving}>
-          {saving ? '保存中...' : '保存开关'}
-        </button>
-      </div>
+            ))}
+          </div>
+          <Button onClick={handleToggleSave} disabled={saving}>
+            {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
+            保存开关
+          </Button>
+        </CardContent>
+      </Card>
     </div>
   );
 }

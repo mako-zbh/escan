@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { ToastProvider } from './components/Toast';
+import { Toaster } from '@/components/ui/sonner';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import Layout from './components/Layout';
 import RequireAuth from './components/RequireAuth';
 import Login from './pages/Login';
@@ -12,8 +13,8 @@ import Proxy from './pages/Proxy';
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <ToastProvider>
+    <TooltipProvider delayDuration={200}>
+      <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route element={<RequireAuth><Layout /></RequireAuth>}>
@@ -25,7 +26,8 @@ export default function App() {
             <Route path="/proxy" element={<Proxy />} />
           </Route>
         </Routes>
-      </ToastProvider>
-    </BrowserRouter>
+        <Toaster position="bottom-right" theme="dark" richColors />
+      </BrowserRouter>
+    </TooltipProvider>
   );
 }

@@ -1,44 +1,90 @@
-interface Props {
+import {
+  Pagination as PaginationRoot,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious,
+} from '@/components/ui/pagination';
+
+interface PaginationProps {
   total: number;
   limit: number;
   offset: number;
   onChange: (offset: number) => void;
 }
 
-export default function Pagination({ total, limit, offset, onChange }: Props) {
+export default function Pagination({ total, limit, offset, onChange }: PaginationProps) {
   const totalPages = Math.ceil(total / limit);
   const currentPage = Math.floor(offset / limit) + 1;
 
-  if (totalPages <= 1) return null;
+  if (total <= 0) {
+    return <p className="text-sm text-muted-foreground">共 0 条</p>;
+  }
 
-  const pages: (number | '...')[] = [];
+  if (totalPages <= 1) {
+    return <p className="text-sm text-muted-foreground">共 {total} 条</p>;
+  }
+
+  // 生成页码列表，距离当前页过远的页码用省略号代替
+  const items: Array<number | 'ellipsis'> = [];
   const delta = 2;
   for (let i = 1; i <= totalPages; i++) {
     if (i === 1 || i === totalPages || (i >= currentPage - delta && i <= currentPage + delta)) {
-      pages.push(i);
-    } else if (pages[pages.length - 1] !== '...') {
-      pages.push('...');
+      items.push(i);
+    } else if (items[items.length - 1] !== 'ellipsis') {
+      items.push('ellipsis');
     }
   }
 
   return (
-    <div className="pagination">
-      <button disabled={currentPage <= 1} onClick={() => onChange(offset - limit)}>上一页</button>
-      {pages.map((p, i) =>
-        p === '...' ? (
-          <span key={`dots-${i}`} className="pagination-dots">...</span>
-        ) : (
-          <button
-            key={p}
-            className={p === currentPage ? 'active' : ''}
-            onClick={() => onChange((p - 1) * limit)}
-          >
-            {p}
-          </button>
-        )
-      )}
-      <button disabled={currentPage >= totalPages} onClick={() => onChange(offset + limit)}>下一页</button>
-      <span className="pagination-info">共 {total} 条</span>
-    </div>
+    <PaginationRoot className="mt-2">
+      <PaginationContent>
+        <PaginationItem>
+          <PaginationPrevious
+            text="上一页"
+            onClick={() => onChange(offset - limit)}
+            aria-disabled={currentPage <= 1}
+            className={currentPage <= 1 ? 'pointer-events-none opacity-50' : undefined}
+          />
+        </PaginationItem>
+
+        {items.map((item, i) =>
+          item === 'ellipsis' ? (
+            <PaginationItem key={`ellipsis-${i}`}>
+              <PaginationEllipsis />
+            </PaginationItem>
+          ) : (
+            <PaginationItem key={item}>
+              <PaginationLink
+                isActive={item === currentPage}
+                onClick={() => onChange((item - 1) * limit)}
+                className={
+                  item === currentPage
+                    ? 'bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground'
+                    : undefined
+                }
+              >
+                {item}
+              </PaginationLink>
+            </PaginationItem>
+          )
+        )}
+
+        <PaginationItem>
+          <PaginationNext
+            text="下一页"
+            onClick={() => onChange(offset + limit)}
+            aria-disabled={currentPage >= totalPages}
+            className={currentPage >= totalPages ? 'pointer-events-none opacity-50' : undefined}
+          />
+        </PaginationItem>
+
+        <PaginationItem className="flex items-center pl-2 text-sm text-muted-foreground">
+          共 {total} 条
+        </PaginationItem>
+      </PaginationContent>
+    </PaginationRoot>
   );
 }

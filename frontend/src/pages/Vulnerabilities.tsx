@@ -4,8 +4,22 @@ import FilterBar from '../components/FilterBar';
 import Pagination from '../components/Pagination';
 import { severityBadgeClass, formatDateTime } from '../utils/format';
 import type { VulnerabilityItem } from '../types';
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from '@/components/ui/table';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Download } from 'lucide-react';
 
 const PAGE_SIZE = 40;
+const COLUMN_COUNT = 7;
 
 export default function Vulnerabilities() {
   const [items, setItems] = useState<VulnerabilityItem[]>([]);
@@ -52,17 +66,16 @@ export default function Vulnerabilities() {
   };
 
   return (
-    <div>
-      <div className="page-header">
-        <h2>漏洞概览</h2>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={handleExport}
-          disabled={exporting}
-        >
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">漏洞概览</h1>
+          <p className="text-sm text-muted-foreground">共 {total} 条漏洞记录</p>
+        </div>
+        <Button type="button" variant="outline" onClick={handleExport} disabled={exporting}>
+          <Download className="size-4" />
           {exporting ? '导出中...' : '导出 CSV'}
-        </button>
+        </Button>
       </div>
 
       <FilterBar
@@ -74,38 +87,66 @@ export default function Vulnerabilities() {
         onHasIcpChange={v => { setHasIcp(v); setOffset(0); }}
       />
 
-      {error && <p className="text-muted">加载失败: {error}</p>}
-
-      <div className="scroll-table">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>漏洞名称</th>
-              <th>级别</th>
-              <th>资产 URL</th>
-              <th>ICP 域名</th>
-              <th>备案号</th>
-              <th>备案主体</th>
-              <th>扫描时间</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading && <tr><td colSpan={7} className="text-muted">加载中...</td></tr>}
-            {!loading && items.length === 0 && <tr><td colSpan={7} className="text-muted">暂无数据</td></tr>}
-            {items.map((v, i) => (
-              <tr key={i}>
-                <td className="fw-500">{v.vuln_name || '-'}</td>
-                <td><span className={`badge ${severityBadgeClass(v.severity)}`}>{v.severity || '-'}</span></td>
-                <td className="fw-mono" title={v.asset ?? ''}>{(v.asset || '').length > 60 ? (v.asset || '').slice(0, 60) + '...' : (v.asset || '-')}</td>
-                <td>{v.icp_domain || '-'}</td>
-                <td>{v.icp_number || '-'}</td>
-                <td>{v.icp_company || '-'}</td>
-                <td>{formatDateTime(v.scanned_at)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <Card>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>漏洞名称</TableHead>
+                <TableHead>级别</TableHead>
+                <TableHead>资产 URL</TableHead>
+                <TableHead>ICP 域名</TableHead>
+                <TableHead>备案号</TableHead>
+                <TableHead>备案主体</TableHead>
+                <TableHead>扫描时间</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {error ? (
+                <TableRow>
+                  <TableCell colSpan={COLUMN_COUNT} className="h-24 text-center text-destructive">
+                    加载失败: {error}
+                  </TableCell>
+                </TableRow>
+              ) : loading ? (
+                Array.from({ length: 5 }).map((_, i) => (
+                  <TableRow key={i}>
+                    <TableCell colSpan={COLUMN_COUNT} className="p-0">
+                      <Skeleton className="h-10 w-full rounded-none" />
+                    </TableCell>
+                  </TableRow>
+                ))
+              ) : items.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={COLUMN_COUNT} className="h-24 text-center text-muted-foreground">
+                    暂无数据
+                  </TableCell>
+                </TableRow>
+              ) : (
+                items.map((v, i) => (
+                  <TableRow key={i}>
+                    <TableCell className="font-medium">{v.vuln_name || '-'}</TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className={severityBadgeClass(v.severity)}>
+                        {v.severity || '-'}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="max-w-[320px]">
+                      <span className="block truncate font-mono" title={v.asset ?? ''}>
+                        {v.asset || '-'}
+                      </span>
+                    </TableCell>
+                    <TableCell>{v.icp_domain || '-'}</TableCell>
+                    <TableCell>{v.icp_number || '-'}</TableCell>
+                    <TableCell>{v.icp_company || '-'}</TableCell>
+                    <TableCell>{formatDateTime(v.scanned_at)}</TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
 
       <Pagination total={total} limit={PAGE_SIZE} offset={offset} onChange={setOffset} />
     </div>

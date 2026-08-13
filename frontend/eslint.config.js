@@ -19,4 +19,13 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // shadcn/ui 生成的组件同时导出组件与 cva variant 常量
+    // （如 buttonVariants / badgeVariants），与 react-refresh
+    // 单组件导出约束冲突 —— 官方脚手架的标准豁免。
+    files: ['src/components/ui/**/*.{ts,tsx}'],
+    rules: {
+      'react-refresh/only-export-components': 'off',
+    },
+  },
 ])
