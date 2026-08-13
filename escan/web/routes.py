@@ -66,6 +66,12 @@ logger = get_logger("web.routes")
 _scan_threads: dict[str, threading.Thread] = {}
 _scan_stop_events: dict[str, threading.Event] = {}
 
+# 登录失败限流（防暴力破解）：client_ip → (失败次数, 窗口起始单调时间)
+_login_failures: dict[str, tuple[int, float]] = {}
+_login_lock = threading.Lock()
+_LOGIN_MAX_FAILURES = 10
+_LOGIN_WINDOW_SECONDS = 300.0
+
 
 # --- 辅助函数 ---
 
@@ -175,12 +181,32 @@ class LoginRequest(BaseModel):
 
 
 @public_router.post("/auth/login", tags=["Auth"])
-async def login(body: LoginRequest):
+async def login(body: LoginRequest, request: Request):
     """管理员登录，成功返回 JWT token。"""
     if not is_auth_enabled():
         raise HTTPException(status_code=403, detail="认证未启用（未配置 ADMIN_PASSWORD）")
+
+    client_ip = getattr(request.client, "host", "unknown") if request.client else "unknown"
+    now = time.monotonic()
+
+    with _login_lock:
+        # 顺带清理过期窗口，防止字典无界增长
+        for ip in [k for k, (_, ws) in _login_failures.items() if now - ws > _LOGIN_WINDOW_SECONDS]:
+            del _login_failures[ip]
+        count, window_start = _login_failures.get(client_ip, (0, now))
+        if now - window_start > _LOGIN_WINDOW_SECONDS:
+            count, window_start = 0, now
+        if count >= _LOGIN_MAX_FAILURES:
+            raise HTTPException(status_code=429, detail="尝试次数过多，请稍后再试")
+
     if not verify_credentials(body.username, body.password):
+        with _login_lock:
+            _login_failures[client_ip] = (count + 1, window_start)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    with _login_lock:
+        _login_failures.pop(client_ip, None)
+
     token, expires_at = create_access_token(body.username)
     return {
         "token": token,
@@ -232,7 +258,7 @@ async def severity():
 @router.get("/templates", response_model=TemplateListResponse, tags=["Templates"])
 async def list_templates(
     limit: int = Query(default=50, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=100000),
     severity: str = Query(default=""),
     search: str = Query(default=""),
     has_icp: str = Query(default=""),
@@ -500,7 +526,7 @@ async def template_vulns(template_id: str, task_id: str = Query(default="")):
 @router.get("/tasks", response_model=TaskListResponse, tags=["Tasks"])
 async def list_tasks(
     limit: int = Query(default=20, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=100000),
 ):
     with get_cursor() as cur:
         if cur is None:
@@ -518,8 +544,10 @@ async def list_tasks(
 
     # count separately for simplicity
     with get_cursor() as cur:
+        if cur is None:
+            raise HTTPException(status_code=503, detail="database not available")
         cur.execute("SELECT COUNT(*) FROM scan_tasks")
-        total = cur.fetchone()[0] if cur else 0
+        total = cur.fetchone()[0]
 
     return {"items": items, "total": total}
 
@@ -651,6 +679,22 @@ async def trigger_scan(body: ScanTriggerRequest):
     if not os.path.isdir(poc):
         raise HTTPException(status_code=400, detail=f"POC 目录不存在: {poc}")
 
+    # 限制 poc 为 POC_DIR 子树：防止指向任意含 YAML 的目录
+    # （nuclei 模板支持 code 协议可执行命令）
+    try:
+        poc_real = os.path.realpath(poc)
+        poc_root = os.path.realpath(POC_DIR)
+        if not (poc_real == poc_root or poc_real.startswith(poc_root + os.sep)):
+            raise HTTPException(status_code=400, detail=f"POC 目录必须位于 {POC_DIR} 内")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="POC 路径无效")
+
+    # region 仅允许普通文字（地域名/国家码），拒绝可注入 FOFA 语法的字符
+    if region and any(c in region for c in '"\'&|()='):
+        raise HTTPException(status_code=400, detail="region 含非法字符")
+
     task_id = None
     with get_cursor() as cur:
         if cur is None:
@@ -696,7 +740,7 @@ async def scan_logs(
     task_id: str,
     since: int = Query(default=0),
     limit: int = Query(default=200, ge=1, le=2000),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=100000),
 ):
     with get_cursor() as cur:
         if cur is None:
@@ -872,7 +916,8 @@ async def icp_query(body: ICPQueryRequest):
         else:
             return {"error": result.get("message", "查询失败"), "items": [], "total": 0, "search": search}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("ICP 查询失败 [%s]: %s", search, e, exc_info=True)
+        raise HTTPException(status_code=500, detail="ICP 查询失败，请稍后重试")
 
 
 # --- Vulnerabilities ---
@@ -880,7 +925,7 @@ async def icp_query(body: ICPQueryRequest):
 @router.get("/vulnerabilities", response_model=VulnerabilityListResponse, tags=["Vulnerabilities"])
 async def list_vulnerabilities(
     limit: int = Query(default=50, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=100000),
     severity: str = Query(default=""),
     search: str = Query(default=""),
     has_icp: str = Query(default=""),
@@ -985,7 +1030,7 @@ _CONFIG_FILES = {
 }
 
 # 视为敏感的键名（值需脱敏）。匹配时忽略大小写 + 部分匹配。
-_SENSITIVE_KEYWORDS = ("KEY", "SECRET", "PASSWORD", "PASSWD", "TOKEN", "COOKIE", "CREDENTIAL")
+_SENSITIVE_KEYWORDS = ("KEY", "SECRET", "PASSWORD", "PASSWD", "PWD", "TOKEN", "COOKIE", "CREDENTIAL")
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -1123,9 +1168,13 @@ async def get_config(
         else:
             content = ""
 
-        # 判断是否返回明文：仅在 token 匹配时
+        # 判断是否返回明文：仅在 token 匹配时（恒定时间比较防时序攻击）
         admin_token = os.environ.get("ADMIN_TOKEN", "").strip()
-        reveal = bool(admin_token and x_admin_token and admin_token == x_admin_token)
+        if admin_token and x_admin_token:
+            import hmac as _hmac
+            reveal = _hmac.compare_digest(admin_token, x_admin_token)
+        else:
+            reveal = False
         if not reveal:
             content = _redact_config_content(content)
 
@@ -1133,7 +1182,8 @@ async def get_config(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("读取配置失败: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail="读取配置失败")
 
 
 @router.put("/config", tags=["Config"])
@@ -1179,7 +1229,8 @@ async def update_config(
         logger.info("配置文件已更新: %s", config_file)
         return {"path": str(config_file), "saved": True, "backup": backup_path, "source": source}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("更新配置失败: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail="更新配置失败")
 
 
 # --- Proxy Pool Management ---
@@ -1194,6 +1245,22 @@ def _get_proxy_file_path() -> FsPath:
     if not p.is_absolute():
         p = ROOT_DIR / p
     return p
+
+
+def _redact_proxy_url(url: str) -> str:
+    """脱敏代理 URL 中的 user:pass 凭据（用于日志输出）。"""
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if not parts.username and not parts.password:
+        return url
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
 
 
 def _write_proxy_file(lines: list[str]) -> None:
@@ -1317,6 +1384,8 @@ async def proxy_test(body: ProxyTestRequest):
     import requests as _requests
 
     url = body.url.strip()
+    if len(url) > 500:
+        return {"url": url, "success": False, "latency_ms": 0, "error": "代理地址过长"}
     # SSRF 防护：仅接受 http/https 且主机非回环/链路本地等不安全目标
     err = validate_proxy_url(url)
     if err:
@@ -1358,7 +1427,7 @@ async def proxy_add(body: ProxyAddRequest):
     _write_proxy_file(lines)
     _reload_proxy_pool()
 
-    logger.info("代理已添加: %s", url)
+    logger.info("代理已添加: %s", _redact_proxy_url(url))
     return {"message": "添加成功", "url": url, "total": len(lines)}
 
 
@@ -1371,6 +1440,14 @@ async def proxy_batch_test(body: ProxyBatchTestRequest):
 
     test_urls = ["https://www.baidu.com", "https://httpbin.org/ip"]
 
+    # 数量与并发上限：防止海量 URL 打满线程/连接
+    if len(body.urls) > 200:
+        raise HTTPException(status_code=400, detail="单次最多测试 200 个代理")
+    if any(len(u) > 500 for u in body.urls):
+        raise HTTPException(status_code=400, detail="代理地址过长")
+
+    sem = asyncio.Semaphore(20)
+
     async def _test_one(url: str) -> dict:
         url = url.strip()
         # SSRF 防护：不安全目标直接判失败，不发起连接
@@ -1379,18 +1456,19 @@ async def proxy_batch_test(body: ProxyBatchTestRequest):
             return {"url": url, "success": False, "latency_ms": 0, "error": err}
         proxy_dict = {"http": url, "https": url}
         start = _time.monotonic()
-        try:
-            for tu in test_urls:
-                resp = await asyncio.to_thread(
-                    _requests.get, tu, proxies=proxy_dict, timeout=10
-                )
-                if resp.status_code >= 500:
-                    raise RuntimeError(f"{tu} returned {resp.status_code}")
-            latency = (_time.monotonic() - start) * 1000
-            return {"url": url, "success": True, "latency_ms": round(latency, 1), "error": None}
-        except Exception as e:
-            latency = (_time.monotonic() - start) * 1000
-            return {"url": url, "success": False, "latency_ms": round(latency, 1), "error": str(e)}
+        async with sem:
+            try:
+                for tu in test_urls:
+                    resp = await asyncio.to_thread(
+                        _requests.get, tu, proxies=proxy_dict, timeout=10
+                    )
+                    if resp.status_code >= 500:
+                        raise RuntimeError(f"{tu} returned {resp.status_code}")
+                latency = (_time.monotonic() - start) * 1000
+                return {"url": url, "success": True, "latency_ms": round(latency, 1), "error": None}
+            except Exception as e:
+                latency = (_time.monotonic() - start) * 1000
+                return {"url": url, "success": False, "latency_ms": round(latency, 1), "error": str(e)}
 
     tasks = [_test_one(u) for u in body.urls]
     results = await asyncio.gather(*tasks)
@@ -1413,12 +1491,20 @@ async def proxy_batch_add(body: ProxyBatchAddRequest):
 
     all_urls = [u.strip() for u in body.urls if u.strip()]
 
+    # 数量上限（与 batch-test 一致）
+    if len(all_urls) > 200:
+        raise HTTPException(status_code=400, detail="单次最多添加 200 个代理")
+    if any(len(u) > 500 for u in all_urls):
+        raise HTTPException(status_code=400, detail="代理地址过长")
+
     # 1) 可选先测试
     passed_urls: set[str] = set()
     failed_results: list[dict] = []
 
     if body.test_before_add:
         test_urls = ["https://www.baidu.com", "https://httpbin.org/ip"]
+
+        sem = asyncio.Semaphore(20)
 
         async def _test_one(url: str) -> dict:
             # SSRF 防护：不安全目标直接判失败，不发起连接
@@ -1427,18 +1513,19 @@ async def proxy_batch_add(body: ProxyBatchAddRequest):
                 return {"url": url, "success": False, "latency_ms": 0, "error": err}
             proxy_dict = {"http": url, "https": url}
             start = _time.monotonic()
-            try:
-                for tu in test_urls:
-                    resp = await asyncio.to_thread(
-                        _requests.get, tu, proxies=proxy_dict, timeout=10
-                    )
-                    if resp.status_code >= 500:
-                        raise RuntimeError(f"{tu} returned {resp.status_code}")
-                latency = (_time.monotonic() - start) * 1000
-                return {"url": url, "success": True, "latency_ms": round(latency, 1), "error": None}
-            except Exception as e:
-                latency = (_time.monotonic() - start) * 1000
-                return {"url": url, "success": False, "latency_ms": round(latency, 1), "error": str(e)}
+            async with sem:
+                try:
+                    for tu in test_urls:
+                        resp = await asyncio.to_thread(
+                            _requests.get, tu, proxies=proxy_dict, timeout=10
+                        )
+                        if resp.status_code >= 500:
+                            raise RuntimeError(f"{tu} returned {resp.status_code}")
+                    latency = (_time.monotonic() - start) * 1000
+                    return {"url": url, "success": True, "latency_ms": round(latency, 1), "error": None}
+                except Exception as e:
+                    latency = (_time.monotonic() - start) * 1000
+                    return {"url": url, "success": False, "latency_ms": round(latency, 1), "error": str(e)}
 
         task_results = await asyncio.gather(*[_test_one(u) for u in all_urls])
         for tr in task_results:
@@ -1504,7 +1591,7 @@ async def proxy_remove(body: ProxyRemoveRequest):
     _write_proxy_file(lines)
     _reload_proxy_pool()
 
-    logger.info("代理已删除: %s", url)
+    logger.info("代理已删除: %s", _redact_proxy_url(url))
     return {"message": "删除成功", "url": url, "total": len(lines)}
 
 

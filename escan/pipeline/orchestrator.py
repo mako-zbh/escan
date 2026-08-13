@@ -30,6 +30,14 @@ from .cache import (
 
 logger = get_logger("pipeline.orchestrator")
 
+# scan_tasks 可更新计数字段白名单（_update_task_step 使用，防止 SQL 拼接注入）
+_TASK_COUNT_COLS = {
+    "step1_assets": "step1_assets",
+    "step2_vulns": "step2_vulns",
+    "step3_hosts": "step3_hosts",
+    "step4_icp": "step4_icp",
+}
+
 
 def _log_scan_event(task_id: str | None, step: int | None, level: str,
                     message: str, cursor=None) -> None:
@@ -884,6 +892,7 @@ def _update_task_step(task_id: str | None, step: int, **counts: int) -> None:
     """更新 scan_tasks 的 current_step 和计数，失败静默忽略。
 
     counts: 可选的 step1_assets/step2_vulns/step3_hosts/step4_icp 实时更新。
+    列名经白名单映射，绝不将键名直接拼进 SQL。
     """
     if not task_id:
         return
@@ -891,9 +900,14 @@ def _update_task_step(task_id: str | None, step: int, **counts: int) -> None:
         from ..database.connection import get_cursor
         with get_cursor() as cur:
             if cur is not None:
-                if counts:
-                    cols = ", ".join(f"{k} = %s" for k in counts)
-                    vals = list(counts.values())
+                safe_cols = [
+                    (_TASK_COUNT_COLS[k], counts[k])
+                    for k in ("step1_assets", "step2_vulns", "step3_hosts", "step4_icp")
+                    if k in counts
+                ]
+                if safe_cols:
+                    cols = ", ".join(f"{col} = %s" for col, _ in safe_cols)
+                    vals = [v for _, v in safe_cols]
                     cur.execute(
                         f"UPDATE scan_tasks SET current_step = %s, {cols} WHERE task_id = %s",
                         [step, *vals, task_id],
