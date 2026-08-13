@@ -7,7 +7,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
-from ..config import ICP_THREADS, ICP_DELAY, PROXY_ENABLED_ICP, AIZHAN_COOKIE
+from .. import config
+from ..config import ICP_THREADS, ICP_DELAY
 from ..logging_config import get_logger
 from ..utils.network import is_ipv4, get_main_domain
 from ..utils.proxy import get_proxy, proxy_guard
@@ -34,11 +35,12 @@ def _build_session() -> requests.Session:
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.5",
         "Referer": "https://dns.aizhan.com/",
     })
-    s.proxies = get_proxy(PROXY_ENABLED_ICP)
+    s.proxies = get_proxy(config.getbool("PROXY_ENABLED_ICP"))
 
-    # 注入 AIZHAN_COOKIE（爱站反爬需要 Cookie 认证）
-    if AIZHAN_COOKIE:
-        for cookie_pair in AIZHAN_COOKIE.split(";"):
+    # 注入 AIZHAN_COOKIE（爱站反爬需要 Cookie 认证，运行时读取支持热重载）
+    aizhan_cookie = config.get("AIZHAN_COOKIE")
+    if aizhan_cookie:
+        for cookie_pair in aizhan_cookie.split(";"):
             cookie_pair = cookie_pair.strip()
             if "=" in cookie_pair:
                 key, value = cookie_pair.split("=", 1)

@@ -13,10 +13,7 @@ from dataclasses import dataclass, field
 import requests
 
 from .. import config
-from ..config import (
-    FOFA_KEY, FOFA_SIZE, FOFA_OFFICIAL_API,
-    PROXY_ENABLED_FOFA,
-)
+from ..config import FOFA_SIZE, FOFA_OFFICIAL_API
 from ..logging_config import get_logger
 from ..utils.retry import retry
 from ..utils.proxy import get_proxy, proxy_guard
@@ -80,7 +77,7 @@ def _parse_url_parts(raw_host: str) -> tuple[str, str, int | None]:
 
 
 def _use_official_api() -> bool:
-    return bool(FOFA_KEY)
+    return bool(config.get("FOFA_KEY"))
 
 
 def _proxy_origin() -> str:
@@ -345,7 +342,7 @@ def _query_shenxd(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
     body = urlencode({"query": query, "fofa_ts": str(size)})
 
     for rate_attempt in range(max_rate_limit_retries + 1):
-        proxies = get_proxy(PROXY_ENABLED_FOFA)
+        proxies = get_proxy(config.getbool("PROXY_ENABLED_FOFA"))
         with proxy_guard(proxies):
             resp = sess.post(
                 api_url, data=body,
@@ -400,13 +397,13 @@ def _query_official(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
     """
     qbase64 = base64.b64encode(query.encode()).decode()
     params = {
-        "key": FOFA_KEY,
+        "key": config.get("FOFA_KEY"),
         "qbase64": qbase64,
         "size": size,
         "fields": "host,ip,port,title",
     }
 
-    proxies = get_proxy(PROXY_ENABLED_FOFA)
+    proxies = get_proxy(config.getbool("PROXY_ENABLED_FOFA"))
     with proxy_guard(proxies):
         resp = requests.get(
             FOFA_OFFICIAL_API, params=params, timeout=180, proxies=proxies,
@@ -432,7 +429,7 @@ def _post_query(query: str, size: int) -> tuple[requests.Response, str]:
     body = urlencode({"action": "fofa_cx", "fofa_yf": query, "fofa_ts": str(size)})
     api_url = config.get("FOFA_API")
     sess = _get_proxy_session()
-    proxies = get_proxy(PROXY_ENABLED_FOFA)
+    proxies = get_proxy(config.getbool("PROXY_ENABLED_FOFA"))
     with proxy_guard(proxies):
         resp = sess.post(
             api_url, data=body,

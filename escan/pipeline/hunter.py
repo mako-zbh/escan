@@ -11,10 +11,10 @@ import time
 
 import requests
 
+from .. import config
 from ..config import (
-    HUNTER_API_KEY, HUNTER_API, HUNTER_SIZE,
-    HUNTER_PROXY_API, HUNTER_PROXY_COOKIE,
-    PROXY_ENABLED_HUNTER,
+    HUNTER_API, HUNTER_SIZE,
+    HUNTER_PROXY_API,
     HUNTER_DELAY, HUNTER_RETRY_DELAY,
 )
 from ..logging_config import get_logger
@@ -45,7 +45,7 @@ _HUNTER_UNSAFE_VALUE_RE = re.compile(r'"[^"]*(?:=\s*[($]|\$\(|#\w)[^"]*"')
 
 
 def _use_official_api() -> bool:
-    return bool(HUNTER_API_KEY)
+    return bool(config.get("HUNTER_API_KEY"))
 
 
 def _is_hunter_safe_term(term: str) -> bool:
@@ -124,7 +124,7 @@ def _query_official(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
             time.sleep(HUNTER_DELAY)
 
         params = {
-            "api-key": HUNTER_API_KEY,
+            "api-key": config.get("HUNTER_API_KEY"),
             "search": query_b64,
             "page": page,
             "page_size": page_size,
@@ -135,7 +135,7 @@ def _query_official(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
         max_retries = 3
         data = None
         for attempt in range(max_retries):
-            proxies = get_proxy(PROXY_ENABLED_HUNTER)
+            proxies = get_proxy(config.getbool("PROXY_ENABLED_HUNTER"))
             try:
                 with proxy_guard(proxies):
                     resp = requests.get(HUNTER_API, params=params, timeout=30,
@@ -214,7 +214,7 @@ def _query_proxy(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
         "Accept": "application/json, text/javascript, */*; q=0.01",
         "Accept-Language": "zh-CN,zh;q=0.9",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        "Cookie": HUNTER_PROXY_COOKIE,
+        "Cookie": config.get("HUNTER_PROXY_COOKIE"),
     }
 
     body = urlencode({
@@ -222,7 +222,7 @@ def _query_proxy(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
         "size": str(size),
     })
 
-    proxies = get_proxy(PROXY_ENABLED_HUNTER)
+    proxies = get_proxy(config.getbool("PROXY_ENABLED_HUNTER"))
     max_rate_limit_retries = 3
     for rate_attempt in range(max_rate_limit_retries + 1):
         with proxy_guard(proxies):

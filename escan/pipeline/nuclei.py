@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Callable
 
-from ..config import PROXY_ENABLED_NUCLEI
+from .. import config
 from ..logging_config import get_logger
 from ..utils.network import find_nuclei
 from ..utils.proxy import get_proxy_pool
@@ -86,8 +86,8 @@ def scan(
     if extra_args:
         cmd.extend(extra_args)
 
-    # 代理池：通过 nuclei -p 标志
-    if PROXY_ENABLED_NUCLEI:
+    # 代理池：通过 nuclei -p 标志（运行时读取开关，支持热重载）
+    if config.getbool("PROXY_ENABLED_NUCLEI"):
         pool = get_proxy_pool()
         if pool:
             p = pool.get_proxy()

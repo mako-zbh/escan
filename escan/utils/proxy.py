@@ -16,9 +16,9 @@ import threading
 import time
 from pathlib import Path
 
+from .. import config
 from ..config import (
     ROOT_DIR, PROXY_FILE, PROXY_LIST,
-    PROXY_STRATEGY, PROXY_COOLDOWN, PROXY_MAX_FAILURES,
 )
 from ..logging_config import get_logger
 
@@ -162,13 +162,14 @@ class ProxyPool:
         """从配置创建 ProxyPool，合并文件 + 环境变量。
 
         文件路径 PROXY_FILE 如为相对路径，相对于 ROOT_DIR 解析。
+        策略/冷却/失败阈值运行时读取（支持热重载）。
         """
-        proxy_file_path = Path(PROXY_FILE)
+        proxy_file_path = Path(config.get("PROXY_FILE", PROXY_FILE))
         if not proxy_file_path.is_absolute():
             proxy_file_path = ROOT_DIR / proxy_file_path
 
         file_proxies = cls._load_from_file(proxy_file_path)
-        env_proxies = cls._load_from_env(PROXY_LIST)
+        env_proxies = cls._load_from_env(config.get("PROXY_LIST", PROXY_LIST))
 
         # 合并去重（保持顺序：文件在前，env 在后）
         seen: set[str] = set()
@@ -181,15 +182,18 @@ class ProxyPool:
         if not merged:
             return None
 
+        strategy = config.get("PROXY_STRATEGY", "round_robin")
+        cooldown = config.getfloat("PROXY_COOLDOWN", "60")
+        max_failures = config.getint("PROXY_MAX_FAILURES", "3")
         pool = cls(
             merged,
-            strategy=PROXY_STRATEGY,
-            cooldown=PROXY_COOLDOWN,
-            max_failures=PROXY_MAX_FAILURES,
+            strategy=strategy,
+            cooldown=cooldown,
+            max_failures=max_failures,
         )
         logger.info(
             "代理池就绪: %d 个代理 (文件 %d, env %d), 策略 %s",
-            len(pool), len(file_proxies), len(env_proxies), PROXY_STRATEGY,
+            len(pool), len(file_proxies), len(env_proxies), strategy,
         )
         return pool
 

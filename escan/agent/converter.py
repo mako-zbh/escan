@@ -9,13 +9,13 @@ from pathlib import Path
 import requests
 import yaml as _yaml
 
+from .. import config
 from ..config import (
     DEEPSEEK_API,
     DEEPSEEK_API_KEY,
     DEEPSEEK_MODEL,
     POC_DIR,
     AGENT_CONCURRENCY,
-    PROXY_ENABLED_DEEPSEEK,
 )
 from ..logging_config import get_logger
 from ..utils.retry import retry
@@ -83,7 +83,7 @@ def call_deepseek(messages: list[dict]) -> str:
         "thinking": {"type": "enabled"},
     }
 
-    proxies = get_proxy(PROXY_ENABLED_DEEPSEEK)
+    proxies = get_proxy(config.getbool("PROXY_ENABLED_DEEPSEEK"))
     with proxy_guard(proxies):
         resp = requests.post(
             DEEPSEEK_API,
