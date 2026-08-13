@@ -5,29 +5,44 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from collections import defaultdict
 
 from ..logging_config import get_logger
 
 logger = get_logger("web.sse")
 
+# closed 集合容量上限：防止历史任务 id 无界增长
+_CLOSED_CAP = 512
+
 
 class SSEManager:
     """管理每个 task_id 的 SSE 消息队列，支持 publish/subscribe 模型。
 
-    同时提供 async publish() 和线程安全 publish_sync() 两种发布方式。
-    队列满时丢弃最旧消息（drop-oldest）而非静默丢弃新消息，并累计丢弃计数。
+    线程安全设计：
+    - 每个订阅者队列绑定其所属事件循环（loop），发布（含后台线程的
+      publish_sync）一律通过 loop.call_soon_threadsafe 投递，
+      从不跨线程直接操作 asyncio.Queue。
+    - 队列满时丢弃最旧消息（drop-oldest）而非静默丢弃新消息，并累计丢弃计数。
+    - unsubscribe 时清理空键，订阅注册表不会无界增长。
+    - 任务 close 后新到的订阅者立即收到 done，不会挂死在 keepalive。
     """
 
     def __init__(self):
-        self._queues: dict[str, list[asyncio.Queue]] = defaultdict(list)
-        # 使用 threading.Lock 保护 _queues，async 和 sync 路径共用同一把锁
+        # task_id → [(queue, loop)]；queue 只能由 loop 所属线程操作
+        self._queues: dict[str, list[tuple[asyncio.Queue, asyncio.AbstractEventLoop]]] = defaultdict(list)
+        # 使用 threading.Lock 保护 _queues/_closed，async 和 sync 路径共用同一把锁
         self._lock = threading.Lock()
-        self._dropped: dict[str, int] = defaultdict(int)  # task_id → 累计丢弃数
+        # task_id → 累计丢弃数（诊断用，独立锁保护）
+        self._dropped: dict[str, int] = defaultdict(int)
+        self._dropped_lock = threading.Lock()
+        # 已 close 的任务 id（有界集合，防止无界增长）
+        self._closed: set[str] = set()
 
     def _put_dropping_oldest(self, task_id: str, q: asyncio.Queue, payload: dict) -> None:
-        """入队；满时丢弃最旧消息并累计计数，保证新消息不丢。"""
+        """入队；满时丢弃最旧消息并累计计数，保证新消息不丢。
+
+        仅在队列所属事件循环线程内被调度执行（call_soon_threadsafe）。
+        """
         try:
             q.put_nowait(payload)
         except asyncio.QueueFull:
@@ -39,65 +54,99 @@ class SSEManager:
                 q.put_nowait(payload)
             except asyncio.QueueFull:
                 pass  # 极端情况（并发）仍放弃
-            self._dropped[task_id] += 1
+            with self._dropped_lock:
+                self._dropped[task_id] += 1
+                dropped = self._dropped[task_id]
             # 每 100 次丢弃告警一次，避免刷屏
-            if self._dropped[task_id] % 100 == 0:
+            if dropped % 100 == 0:
                 logger.warning(
                     "SSE 队列 %s 已丢弃 %d 条旧消息（订阅端消费过慢）",
-                    task_id, self._dropped[task_id],
+                    task_id, dropped,
                 )
 
     def dropped_count(self, task_id: str) -> int:
         """返回某任务的累计丢弃消息数（供诊断用）。"""
-        return self._dropped.get(task_id, 0)
+        with self._dropped_lock:
+            return self._dropped.get(task_id, 0)
+
+    def _broadcast(self, task_id: str, payload: dict, mark_open: bool = False) -> None:
+        """向所有订阅者投递消息（线程安全，可跨线程调用）。"""
+        with self._lock:
+            if mark_open:
+                self._closed.discard(task_id)  # 有新事件 → 任务不再视为已结束
+            entries = list(self._queues.get(task_id, []))
+        for q, loop in entries:
+            try:
+                loop.call_soon_threadsafe(self._put_dropping_oldest, task_id, q, payload)
+            except RuntimeError:
+                # loop 已关闭（进程退出阶段）：丢弃
+                logger.debug("SSE 投递失败（loop 已关闭）: %s", task_id)
 
     async def subscribe(self, task_id: str) -> asyncio.Queue:
-        """订阅一个任务的 SSE 事件流，返回专用队列。"""
+        """订阅一个任务的 SSE 事件流，返回专用队列。
+
+        若任务已 close（close_task_sync 之后），立即向队列投递 done，
+        订阅者读到的第一条消息即为 done，不会无限等待 keepalive。
+        """
+        loop = asyncio.get_running_loop()
         with self._lock:
             q: asyncio.Queue = asyncio.Queue(maxsize=200)
-            self._queues[task_id].append(q)
-            return q
+            self._queues[task_id].append((q, loop))
+            closed = task_id in self._closed
+        if closed:
+            try:
+                loop.call_soon_threadsafe(
+                    self._put_dropping_oldest, task_id, q,
+                    {"event": "done", "data": {"message": "scan completed"}},
+                )
+            except RuntimeError:
+                pass
+        return q
 
     async def unsubscribe(self, task_id: str, queue: asyncio.Queue) -> None:
-        """取消订阅。"""
+        """取消订阅；最后一个订阅者离开时清理该 task 的注册表与丢弃计数。"""
         with self._lock:
-            try:
-                self._queues[task_id].remove(queue)
-            except ValueError:
-                pass
+            entries = self._queues.get(task_id)
+            if entries:
+                for i, (q, _loop) in enumerate(entries):
+                    if q is queue:
+                        entries.pop(i)
+                        break
+                if not entries:
+                    del self._queues[task_id]
+                    with self._dropped_lock:
+                        self._dropped.pop(task_id, None)
 
     async def publish(self, task_id: str, event: str, data: dict) -> None:
         """向所有订阅者广播一个 SSE 事件（协程安全）。"""
-        payload = {"event": event, "data": data}
-        with self._lock:
-            queues = list(self._queues.get(task_id, []))
-        for q in queues:
-            self._put_dropping_oldest(task_id, q, payload)
+        self._broadcast(task_id, {"event": event, "data": data}, mark_open=True)
 
     def publish_sync(self, task_id: str, event: str, data: dict) -> None:
         """线程安全的同步发布 — 后台线程直接调用，无需事件循环。"""
-        payload = {"event": event, "data": data}
-        with self._lock:
-            queues = list(self._queues.get(task_id, []))
-        for q in queues:
-            self._put_dropping_oldest(task_id, q, payload)
+        self._broadcast(task_id, {"event": event, "data": data}, mark_open=True)
 
     def close_task_sync(self, task_id: str) -> None:
-        """线程安全的关闭任务 — 后台线程直接调用。"""
+        """线程安全的关闭任务 — 向现有订阅者投递 done，并登记 closed。
+
+        之后新订阅者会在 subscribe 时立即收到 done（见 subscribe）。
+        """
         with self._lock:
-            queues = self._queues.pop(task_id, [])
-        for q in queues:
+            entries = self._queues.pop(task_id, [])
+            if len(self._closed) >= _CLOSED_CAP:
+                self._closed.pop()  # 有界：驱逐一个旧任务
+            self._closed.add(task_id)
+        for q, loop in entries:
             try:
-                q.put_nowait({"event": "done", "data": {"message": "scan completed"}})
-            except asyncio.QueueFull:
+                loop.call_soon_threadsafe(
+                    self._put_dropping_oldest, task_id, q,
+                    {"event": "done", "data": {"message": "scan completed"}},
+                )
+            except RuntimeError:
                 pass
 
     async def close_task(self, task_id: str) -> None:
-        """关闭一个任务的所有连接。"""
-        with self._lock:
-            queues = self._queues.pop(task_id, [])
-        for q in queues:
-            await q.put({"event": "done", "data": {"message": "scan completed"}})
+        """关闭一个任务的所有连接（协程侧兼容接口）。"""
+        self.close_task_sync(task_id)
 
 
 sse_manager = SSEManager()
