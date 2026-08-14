@@ -2,23 +2,19 @@
 
 import os
 import re
-import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
 
 import requests
-import yaml as _yaml
 
 from .. import config
-from .. import config
 from ..logging_config import get_logger
-from ..utils.retry import retry
-from ..utils.proxy import get_proxy, proxy_guard
 from ..utils.files import write_output
-from .prompts import build_system_prompt, load_examples_by_type, classify_vuln
-from .ocr import ocr_markdown_images, extract_images_base64
-from .validator import validate_and_retry
+from ..utils.proxy import get_proxy, proxy_guard
+from ..utils.retry import retry
 from .dedup import DedupIndex, check_dedup, should_skip
+from .ocr import extract_images_base64, ocr_markdown_images
+from .prompts import build_system_prompt, classify_vuln, load_examples_by_type
+from .validator import validate_and_retry
 
 logger = get_logger("agent.converter")
 
@@ -453,7 +449,7 @@ def convert_batch(
         return []
 
     # 预构建去重索引（所有线程共享）
-    dedup_index = DedupIndex(output_dir) if skip_existing else None
+    dedup_index = DedupIndex(output_dir or str(config.ROOT_DIR / "nuclei-poc")) if skip_existing else None
 
     logger.info(
         "批量转换 %d 个文件，并发数: %d, 查重: %s",

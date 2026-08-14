@@ -8,7 +8,7 @@
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..logging_config import get_logger
@@ -20,7 +20,7 @@ _STEP_NAMES = {1: "step1", 2: "step2", 3: "step3", 4: "step4"}
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _checkpoint_path(out_dir: Path) -> Path:
@@ -89,7 +89,7 @@ def init_checkpoint(out_dir: Path, scan_type: str, engine: str,
                     region: str = "",
                     filter_str: str = "") -> dict:
     """新建断点，所有步骤标记为 pending。"""
-    data = {
+    data: dict = {
         "scan_type": scan_type,
         "engine": engine,
         "poc_path": poc_path,

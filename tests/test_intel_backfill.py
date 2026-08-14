@@ -8,7 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from escan.intel import clean as intel_clean
 from escan.intel.ai_backfill import _extract_query, backfill_missing
 from escan.intel.models import (
-    FORMAT_XRAY, STATUS_PENDING, RawIntel,
+    FORMAT_XRAY,
+    STATUS_PENDING,
+    RawIntel,
 )
 
 XRAY_POC = """name: poc-yaml-test-oa-sqli

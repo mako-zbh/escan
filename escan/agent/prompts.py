@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+
 from ..config import POC_DIR
 
 # --- 基础 System Prompt ---
@@ -177,7 +178,7 @@ def load_examples_by_type(vuln_type: str, poc_dir: str = POC_DIR, limit: int = 2
     _MAX_EXAMPLE_BYTES = 20 * 1024
 
     for f in sorted(poc_path.iterdir()):
-        if not f.suffix in (".yaml", ".yml"):
+        if f.suffix not in (".yaml", ".yml"):
             continue
         if f.stat().st_size > _MAX_EXAMPLE_BYTES:
             continue
@@ -191,7 +192,7 @@ def load_examples_by_type(vuln_type: str, poc_dir: str = POC_DIR, limit: int = 2
     # 如果类型匹配的示例不够，补充通用示例
     if len(examples) < limit:
         for f in sorted(poc_path.iterdir()):
-            if not f.suffix in (".yaml", ".yml"):
+            if f.suffix not in (".yaml", ".yml"):
                 continue
             if f.stat().st_size > _MAX_EXAMPLE_BYTES:
                 continue

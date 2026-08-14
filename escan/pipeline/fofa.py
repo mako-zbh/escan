@@ -10,15 +10,15 @@ import random
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import requests
 
 from .. import config
 from ..config import FOFA_OFFICIAL_API
 from ..logging_config import get_logger
-from ..utils.retry import retry
 from ..utils.proxy import get_proxy, proxy_guard
+from ..utils.retry import retry
 
 logger = get_logger("pipeline.fofa")
 

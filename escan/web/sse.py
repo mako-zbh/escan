@@ -162,7 +162,7 @@ async def sse_progress_generator(task_id: str):
         while True:
             try:
                 msg = await asyncio.wait_for(queue.get(), timeout=15.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # 心跳保持连接
                 yield ": keepalive\n\n"
                 continue
@@ -213,7 +213,7 @@ async def sse_log_generator(task_id: str):
         while True:
             try:
                 msg = await asyncio.wait_for(queue.get(), timeout=15.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 yield ": keepalive\n\n"
                 continue
 

@@ -6,10 +6,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from escan.intel import clean as intel_clean
-from escan.intel import store as intel_store
 from escan.intel.models import (
-    FORMAT_MD, FORMAT_NUCLEI,
-    STATUS_DUPLICATE, STATUS_IMPORTED, STATUS_INVALID, STATUS_PENDING,
+    FORMAT_MD,
+    FORMAT_NUCLEI,
+    STATUS_DUPLICATE,
+    STATUS_IMPORTED,
+    STATUS_INVALID,
+    STATUS_PENDING,
     RawIntel,
 )
 

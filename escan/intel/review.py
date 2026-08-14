@@ -7,10 +7,13 @@ from pathlib import Path
 
 from ..logging_config import get_logger
 from . import clean as intel_clean
-from . import store as intel_store
 from .models import (
-    FORMAT_MD, FORMAT_NUCLEI, FORMAT_XRAY,
-    STATUS_IMPORTED, STATUS_INVALID, STATUS_PENDING, STATUS_REJECTED,
+    FORMAT_MD,
+    FORMAT_NUCLEI,
+    FORMAT_XRAY,
+    STATUS_IMPORTED,
+    STATUS_INVALID,
+    STATUS_REJECTED,
     RawIntel,
 )
 

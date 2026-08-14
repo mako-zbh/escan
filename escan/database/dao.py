@@ -5,6 +5,7 @@
 
 import json
 import uuid
+from typing import Any
 
 from ..logging_config import get_logger
 
@@ -85,7 +86,7 @@ def create_scan_task(cursor, task_type: str, engine: str, output_dir: str) -> st
     return task_id
 
 
-def complete_scan_task(cursor, task_id: str, status: str, counts: dict, error: str = None):
+def complete_scan_task(cursor, task_id: str, status: str, counts: dict, error: str | None = None):
     """标记扫描任务完成，写入各步计数。"""
     if cursor is None:
         return
@@ -153,6 +154,7 @@ def insert_discovered_assets(cursor, task_id: str, template_id: str,
     if cursor is None or not asset_records:
         return 0
     from hashlib import md5
+
     from psycopg2.extras import execute_values
 
     rows = []
@@ -216,8 +218,8 @@ def insert_scan_results(cursor, task_id: str, template_id: str,
     """批量插入 nuclei 扫描结果。每行格式: [template] [proto] [severity] URL"""
     if cursor is None or not lines:
         return 0
+
     from psycopg2.extras import execute_values
-    import re
 
     rows = []
     for line in lines:
@@ -261,7 +263,7 @@ def get_scan_results_by_task(cursor, task_id: str) -> list[dict]:
 # === host_results ===
 
 def insert_host_results(cursor, task_id: str, template_name: str,
-                        hosts: list[str], template_id: str = None) -> int:
+                        hosts: list[str], template_id: str | None = None) -> int:
     """批量插入 host 提取结果，按 (task_id, template_name, host) 去重。"""
     if cursor is None or not hosts:
         return 0
@@ -284,8 +286,8 @@ def insert_host_results(cursor, task_id: str, template_name: str,
 # === icp_results ===
 
 def insert_icp_results(cursor, task_id: str, icp_list: list[dict],
-                        template_id: str = None,
-                        ip_asset_map: dict[str, str] = None) -> int:
+                        template_id: str | None = None,
+                        ip_asset_map: dict[str, str] | None = None) -> int:
     """批量插入 ICP 备案结果。只写入有备案数据（icp_api 或 icp_number）的记录。
 
     template_id: 关联的 POC 模板 ID
@@ -294,6 +296,7 @@ def insert_icp_results(cursor, task_id: str, icp_list: list[dict],
     if cursor is None or not icp_list:
         return 0
     from psycopg2.extras import execute_values
+
     from ..utils.system_category import province_from_icp
 
     asset_map = ip_asset_map or {}
@@ -346,8 +349,8 @@ def get_cached_assets(cursor, query_hash: str, engine: str) -> list[str] | None:
 
 def set_cached_assets(cursor, query_hash: str, query_string: str,
                        assets: list[str], engine: str,
-                       template_id: str = None,
-                       result_count: int = None,
+                       template_id: str | None = None,
+                       result_count: int | None = None,
                        truncated: bool = False) -> bool:
     """写入缓存，24h 过期。"""
     if cursor is None:
@@ -530,7 +533,7 @@ def upsert_template_icp_stats(cursor, task_id: str, template_id: str,
 
 # === scan_logs ===
 
-def insert_scan_log(cursor, task_id: str, step: int, level: str, message: str) -> bool:
+def insert_scan_log(cursor, task_id: str, step: int | None, level: str, message: str) -> bool:
     """写入一条扫描日志。"""
     if cursor is None:
         return False
@@ -647,7 +650,7 @@ def get_db_stats(cursor) -> dict:
     """获取数据库统计概览。"""
     if cursor is None:
         return {}
-    stats = {"schema_version": 0}
+    stats: dict[str, Any] = {"schema_version": 0}
 
     cursor.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version")
     stats["schema_version"] = cursor.fetchone()[0]
@@ -1054,6 +1057,7 @@ def insert_icp_enrich_results(cursor, task_id: str, entries: list[dict]) -> int:
     if cursor is None or not entries:
         return 0
     from psycopg2.extras import execute_values
+
     from ..utils.system_category import province_from_icp
 
     rows = []

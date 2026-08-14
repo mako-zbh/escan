@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..config import OUTPUT_DIR
@@ -79,7 +79,7 @@ def get_cached_assets(tag: str, engine: str = "fofa") -> list[str] | None:
         return None
 
     ts = datetime.fromisoformat(entry["ts"])
-    if datetime.now(timezone.utc) - ts.replace(tzinfo=timezone.utc) > timedelta(hours=ASSET_TTL_HOURS):
+    if datetime.now(UTC) - ts.replace(tzinfo=UTC) > timedelta(hours=ASSET_TTL_HOURS):
         logger.debug("%s 文件缓存过期: %s", engine.upper(), tag[:60])
         return None
 
@@ -106,7 +106,7 @@ def set_cached_assets(tag: str, assets: list[str], engine: str = "fofa") -> None
         engine_key = _asset_cache_key(engine)
         cache.setdefault(engine_key, {})
         cache[engine_key][query_hash] = {
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": datetime.now(UTC).isoformat(),
             "assets": assets,
         }
         _save_file_cache(cache)
@@ -139,7 +139,7 @@ def get_scan_stats() -> dict:
     total_templates = len(nuclei_entries)
     total_assets = set()
     total_hits = 0
-    for tid, assets in nuclei_entries.items():
+    for _tid, assets in nuclei_entries.items():
         for asset, entry in assets.items():
             total_assets.add(asset)
             if entry.get("found"):

@@ -4,9 +4,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from escan.agent.converter import parse_markdown, extract_yaml, _inject_tags, _inject_fingerprint
+from escan.agent.converter import _inject_fingerprint, _inject_tags, extract_yaml, parse_markdown
 from escan.agent.prompts import classify_vuln
-
 
 SAMPLE_MD = """# 29网课系统epay存在SQL注入漏洞
 
@@ -67,6 +66,7 @@ class TestClassifyVuln:
         """prompts 模块导入无 SyntaxWarning（raw string 回归）。"""
         import importlib
         import warnings
+
         import escan.agent.prompts as prompts_mod
 
         with warnings.catch_warnings():

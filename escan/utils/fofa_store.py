@@ -5,10 +5,10 @@
 文件按 created_at 升序排列，新增条目追加到末尾。
 """
 
-import re
 import os
+import re
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -192,7 +192,7 @@ def add_entry(
         return
 
     if created_at is None:
-        created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        created_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
 
     entry = {
         "template_id": template_id,

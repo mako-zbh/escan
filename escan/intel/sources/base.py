@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import abc
 import threading
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..models import RawIntel
 
-_SOURCE_BUILDERS: dict[str, object] = {}
+_SOURCE_BUILDERS: dict[str, Callable[[], SourceAdapter]] = {}
 _registry_lock = threading.Lock()
 
 
@@ -49,7 +50,7 @@ class SourceAdapter(abc.ABC):
         since: str | None = None,
         limit: int | None = None,
         stop_event: threading.Event | None = None,
-    ) -> tuple[list["RawIntel"], str | None]:
+    ) -> tuple[list[RawIntel], str | None]:
         """拉取增量条目。
 
         Returns:

@@ -1,16 +1,15 @@
 """ICP 备案查询 — 多源聚合（爱站 + ip138 + 本地 ICP API）"""
 
+import random
 import re
 import time
-import random
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
 from .. import config
-from .. import config
 from ..logging_config import get_logger
-from ..utils.network import is_ipv4, get_main_domain
+from ..utils.network import get_main_domain, is_ipv4
 from ..utils.proxy import get_proxy, proxy_guard
 
 logger = get_logger("pipeline.icp")
@@ -55,7 +54,7 @@ def _build_session() -> requests.Session:
 
 def parse_aizhan_html(html: str) -> list[dict]:
     """解析爱站 IP 反查页面，提取域名和 ICP 备案号。"""
-    results = []
+    results: list[dict] = []
     tr_pattern = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
     td_domain = re.compile(
         r'<td[^>]*class="domain"[^>]*>.*?<a[^>]*>([^<]+)</a>',
@@ -68,7 +67,7 @@ def parse_aizhan_html(html: str) -> list[dict]:
 
     for tr_match in tr_pattern.finditer(html):
         row_html = tr_match.group(1)
-        entry = {"domain": None, "icp": None}
+        entry: dict[str, str | None] = {"domain": None, "icp": None}
 
         dm = td_domain.search(row_html)
         if not dm:

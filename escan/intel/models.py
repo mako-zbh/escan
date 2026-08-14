@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 
-
 # intel_entries.status 取值
 STATUS_PENDING = "pending"        # 待审阅（缺查询/低置信/需人工确认）
 STATUS_IMPORTED = "imported"      # 已入库（nuclei-poc + store + poc_templates）

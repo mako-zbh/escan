@@ -1,8 +1,8 @@
 """YAML 模板校验 — 调用 nuclei -validate"""
 
+import os
 import re
 import subprocess
-import os
 
 from ..logging_config import get_logger
 from ..utils.network import find_nuclei

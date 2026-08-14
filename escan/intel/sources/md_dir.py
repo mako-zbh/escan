@@ -10,7 +10,6 @@ agent 转换链路（OCR → DeepSeek → YAML → 查重 → 入库）。
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 
 from ...config import ROOT_DIR, get

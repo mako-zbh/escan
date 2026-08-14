@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .routes import router, public_router
+from .routes import public_router, router
 
 logger = logging.getLogger("web.app")
 
@@ -67,9 +67,9 @@ def _run_startup_tasks() -> None:
     """
     try:
         from ..database.connection import get_cursor
-        from ..database.models import migrate
         from ..database.dao import reap_stale_tasks
         from ..database.maintenance import run_maintenance
+        from ..database.models import migrate
 
         # 1) 增量迁移（幂等，已是最新则无操作）
         with get_cursor() as cur:
@@ -149,8 +149,9 @@ def create_app() -> FastAPI:
     # API 路由注册
     # public_router: 无需鉴权（health、auth/login、auth/check、SSE 流）
     # router: 全部业务端点，需要 JWT 鉴权
-    from .auth import require_auth
     from fastapi import Depends
+
+    from .auth import require_auth
 
     app.include_router(public_router, prefix="/api")
     app.include_router(router, prefix="/api", dependencies=[Depends(require_auth)])

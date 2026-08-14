@@ -10,7 +10,6 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 from ..config import ROOT_DIR
 from ..logging_config import get_logger
@@ -36,9 +35,9 @@ def launch():
             return
         shutdown = True
         print("\n正在关闭...")
-        for name, p in procs.items():
+        for _name, p in procs.items():
             p.terminate()
-        for name, p in procs.items():
+        for _name, p in procs.items():
             try:
                 p.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -92,11 +91,11 @@ def launch():
     has_fe = procs.get("frontend")
 
     if has_dist:
-        print(f"  访问地址: http://localhost:5050  （单端口模式，前端内置）")
+        print("  访问地址: http://localhost:5050  （单端口模式，前端内置）")
     else:
-        print(f"  API 文档:  http://localhost:5050/api/docs")
+        print("  API 文档:  http://localhost:5050/api/docs")
     if has_fe:
-        print(f"  Vite Dev:  http://localhost:5173  （热更新开发服务器）")
+        print("  Vite Dev:  http://localhost:5173  （热更新开发服务器）")
     print()
     # 监控子进程
     while procs and not shutdown:

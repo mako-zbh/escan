@@ -14,13 +14,14 @@ import requests
 from .. import config
 from ..config import (
     HUNTER_API,
+    HUNTER_DELAY,
     HUNTER_PROXY_API,
-    HUNTER_DELAY, HUNTER_RETRY_DELAY,
+    HUNTER_RETRY_DELAY,
 )
 from ..logging_config import get_logger
 from ..utils.proxy import get_proxy, proxy_guard
 from ..utils.retry import retry
-from .fofa import FofaAsset, _normalize_dedup_key, _parse_url_parts
+from .fofa import FofaAsset, _parse_url_parts
 
 logger = get_logger("pipeline.hunter")
 

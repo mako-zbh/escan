@@ -20,12 +20,18 @@ from pathlib import Path
 import yaml
 
 from ..logging_config import get_logger
-from .models import (
-    FORMAT_MD, FORMAT_NUCLEI, FORMAT_XRAY,
-    STATUS_DUPLICATE, STATUS_IMPORTED, STATUS_INVALID, STATUS_PENDING,
-    CleanResult, RawIntel,
-)
 from . import store as intel_store
+from .models import (
+    FORMAT_MD,
+    FORMAT_NUCLEI,
+    FORMAT_XRAY,
+    STATUS_DUPLICATE,
+    STATUS_IMPORTED,
+    STATUS_INVALID,
+    STATUS_PENDING,
+    CleanResult,
+    RawIntel,
+)
 
 logger = get_logger("intel.clean")
 
@@ -300,7 +306,7 @@ def _clean_md(item: RawIntel, index, opts: CleanOptions, cur) -> CleanResult:
 
 def _resolve_query(template_id: str, fingerprint: str) -> str:
     """查询解析：模板 id → 指纹 → store。返回空串表示无。"""
-    from ..utils.fofa_store import get_fofa_by_template_id, get_fofa_by_fingerprint
+    from ..utils.fofa_store import get_fofa_by_fingerprint, get_fofa_by_template_id
     q = get_fofa_by_template_id(template_id) if template_id else None
     if q:
         return _normalize_query(q)

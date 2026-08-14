@@ -1,14 +1,13 @@
 """单元测试 — 纯函数工具"""
 
-import pytest
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from escan.utils.network import (
-    is_ipv4,
     extract_host_port,
     extract_tags_from_yaml,
+    is_ipv4,
     is_unsafe_proxy_host,
     validate_proxy_url,
 )

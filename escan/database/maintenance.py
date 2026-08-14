@@ -14,6 +14,8 @@ REFRESH 出现连接爆炸）
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..logging_config import get_logger
 from .connection import get_cursor
 from .dao import clean_expired_cache, prune_old_scan_logs, refresh_asset_library
@@ -33,7 +35,7 @@ def run_maintenance(retain_log_days: int = 30) -> dict:
     Returns:
         {"expired_cache": N, "old_logs": N, "asset_library": N, "errors": [str]}
     """
-    result = {"expired_cache": 0, "old_logs": 0, "asset_library": 0, "errors": []}
+    result: dict[str, Any] = {"expired_cache": 0, "old_logs": 0, "asset_library": 0, "errors": []}
 
     def _step(name: str, fn, *args):
         """执行单个治理步骤，失败仅记录并继续。"""

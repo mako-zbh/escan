@@ -160,7 +160,7 @@ class DedupIndex:
     def _sync_to_db(entries: list[dict]) -> None:
         """将索引条目同步到数据库。"""
         from ..database.connection import get_cursor
-        from ..database.dao import upsert_poc_template, rebuild_dedup_index
+        from ..database.dao import rebuild_dedup_index, upsert_poc_template
 
         with get_cursor() as cur:
             if cur is None:
@@ -370,7 +370,7 @@ def check_dedup(md_content: str, index: DedupIndex) -> dict:
 
     # L4/L5: 标题相似度
     if feats["title"]:
-        best_score = 0
+        best_score = 0.0
         best_tid = ""
         for tid, entry in index.by_id.items():
             score = SequenceMatcher(None, feats["title"].lower(), entry["name"].lower()).ratio()

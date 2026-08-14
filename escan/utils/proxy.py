@@ -18,7 +18,9 @@ from pathlib import Path
 
 from .. import config
 from ..config import (
-    ROOT_DIR, PROXY_FILE, PROXY_LIST,
+    PROXY_FILE,
+    PROXY_LIST,
+    ROOT_DIR,
 )
 from ..logging_config import get_logger
 
@@ -248,7 +250,7 @@ def get_proxy(enabled: bool) -> dict[str, str | None]:
     p = pool.get_proxy()
     if p is None:
         return {"http": None, "https": None}
-    return p
+    return {"http": p.get("http"), "https": p.get("https")}
 
 
 @contextlib.contextmanager

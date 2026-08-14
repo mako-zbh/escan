@@ -8,7 +8,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from escan.intel.sources.github_repo import (
-    REPO_CONFIGS, GithubRepoSource, _parse_official_template,
+    REPO_CONFIGS,
+    GithubRepoSource,
+    _parse_official_template,
 )
 from escan.intel.sources.md_dir import MdDirSource
 

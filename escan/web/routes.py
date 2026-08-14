@@ -13,48 +13,54 @@ import threading
 import time
 from pathlib import Path as FsPath
 
-from fastapi import APIRouter, HTTPException, Query, BackgroundTasks, Header, Request
-from fastapi.security import HTTPBearer
-from pydantic import BaseModel
-
-from .auth import (
-    is_auth_enabled, verify_credentials, create_access_token,
-    verify_token, require_auth, require_auth_query,
-)
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel
 
 from ..config import POC_DIR
 from ..database.connection import get_cursor
 from ..database.dao import (
-    get_db_stats,
-    create_scan_task,
     complete_scan_task,
-    update_task_current_step,
-    insert_scan_log,
+    create_scan_task,
+    get_db_stats,
     get_scan_logs,
     get_scan_logs_since,
+    insert_scan_log,
+)
+from ..database.dao import (
     delete_scan_logs as dao_delete_logs,
+)
+from ..database.dao import (
     delete_scan_task as dao_delete_task,
-    upsert_poc_template,
 )
 from ..logging_config import get_logger
-from ..utils.network import is_ipv4, validate_proxy_url
-
+from ..utils.network import validate_proxy_url
+from .auth import (
+    create_access_token,
+    is_auth_enabled,
+    require_auth_query,
+    verify_credentials,
+    verify_token,
+)
 from .models import (
-    ScanTriggerRequest, ScanTriggerResponse,
-    TaskResponse, TaskListResponse,
+    ConfigUpdateRequest,
+    ICPQueryRequest,
+    ProxyAddRequest,
+    ProxyBatchAddRequest,
+    ProxyBatchTestRequest,
+    ProxyBatchTestResponse,
+    ProxyRemoveRequest,
+    ProxyStatusResponse,
+    ProxyTestRequest,
+    ProxyTestResponse,
+    ProxyToggleRequest,
+    ScanTriggerRequest,
+    ScanTriggerResponse,
     StatsResponse,
-    TemplateItem, TemplateListResponse, TemplateDetailResponse,
-    AssetResponse, HostResponse, ICPResultResponse,
-    ICPQueryRequest, ICPQueryResponse,
-    VulnerabilityItem, VulnerabilityListResponse,
-    VulnResultResponse,
-    ScanLogResponse,
-    ConfigResponse, ConfigUpdateRequest, ConfigUpdateResponse,
-    StopScanResponse, DeleteScanResponse, DeleteLogsResponse,
-    ProxyStatusResponse, ProxyTestRequest, ProxyTestResponse,
-    ProxyBatchTestRequest, ProxyBatchAddRequest, ProxyBatchTestResponse,
-    ProxyAddRequest, ProxyRemoveRequest, ProxyToggleRequest,
+    TaskListResponse,
+    TemplateDetailResponse,
+    TemplateListResponse,
+    VulnerabilityListResponse,
 )
 
 router = APIRouter()
@@ -559,13 +565,15 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
                  size: int = 100):
     """后台线程执行扫描。"""
     from pathlib import Path as _Path
+
     from .sse import sse_manager
 
     stop_event = threading.Event()
     _scan_stop_events[task_id] = stop_event
 
     from ..database.connection import get_cursor as _get_cursor
-    from ..database.dao import complete_scan_task as dao_complete, insert_scan_log
+    from ..database.dao import complete_scan_task as dao_complete
+    from ..database.dao import insert_scan_log
 
     rf_dir = _Path(resume_dir) if resume_dir else None
 
@@ -689,7 +697,7 @@ def trigger_scan(body: ScanTriggerRequest):
     except HTTPException:
         raise
     except Exception:
-        raise HTTPException(status_code=400, detail="POC 路径无效")
+        raise HTTPException(status_code=400, detail="POC 路径无效") from None
 
     # region 仅允许普通文字（地域名/国家码），拒绝可注入 FOFA 语法的字符
     if region and any(c in region for c in '"\'&|()='):
@@ -927,7 +935,7 @@ def icp_query(body: ICPQueryRequest):
             return {"error": result.get("message", "查询失败"), "items": [], "total": 0, "search": search}
     except Exception as e:
         logger.error("ICP 查询失败 [%s]: %s", search, e, exc_info=True)
-        raise HTTPException(status_code=500, detail="ICP 查询失败，请稍后重试")
+        raise HTTPException(status_code=500, detail="ICP 查询失败，请稍后重试") from None
 
 
 # --- Assets（资产库） ---
@@ -1023,6 +1031,7 @@ def asset_export(
 def asset_refresh():
     """手动刷新资产库（全量聚合），返回行数与耗时。"""
     import time as _time
+
     from ..database.dao import refresh_asset_library
     t0 = _time.monotonic()
     with get_cursor() as cur:
@@ -1102,6 +1111,7 @@ def trigger_icp_enrich(body: IcpEnrichRequest):
             raise HTTPException(status_code=503, detail="database not available")
         task_id = create_scan_task(cur, "icp-enrich", "fofa", "web-triggered")
 
+    assert task_id is not None
     _start_icp_enrich_thread(task_id, body.only_missing, body.vuln_only,
                              body.category, body.province, body.limit, resume=False)
     logger.info("启动 ICP 补全: %s only_missing=%s vuln_only=%s category=%s province=%s limit=%s",
@@ -1214,6 +1224,7 @@ def trigger_intel_sync(body: IntelSyncRequest):
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
         task_id = create_scan_task(cur, "intel-sync", "intel", "web-triggered")
+    assert task_id is not None
     _start_intel_sync_thread(task_id, body)
     logger.info("启动情报同步: %s source=%s limit=%s dry_run=%s",
                 task_id, body.source, body.limit, body.dry_run)
@@ -1445,7 +1456,7 @@ def _restore_redacted(current_path: FsPath, new_content: str) -> str:
     return "\n".join(restored_lines)
 
 
-def _check_admin_access(request: Request, x_admin_token: str | None) -> None:
+def _check_admin_access(request: Request | None, x_admin_token: str | None) -> None:
     """校验配置写操作权限。
 
     鉴权策略（满足任一即放行）：
@@ -1455,7 +1466,7 @@ def _check_admin_access(request: Request, x_admin_token: str | None) -> None:
     否则抛 403。
     """
     admin_token = os.environ.get("ADMIN_TOKEN", "").strip()
-    client_host = getattr(request.client, "host", "") if request.client else ""
+    client_host = getattr(request.client, "host", "") if (request is not None and request.client) else ""
 
     # 策略1：token 匹配（使用恒定时间比较防时序攻击）
     if admin_token and x_admin_token:
@@ -1482,7 +1493,7 @@ def _check_admin_access(request: Request, x_admin_token: str | None) -> None:
 @router.get("/config", tags=["Config"])
 def get_config(
     source: str = Query(default="env", description="env | local"),
-    request: Request = None,
+    request: Request = None,  # type: ignore[assignment]  # FastAPI 注入，可选默认
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ):
     """读取配置文件内容。
@@ -1495,7 +1506,7 @@ def get_config(
         if not config_file:
             raise HTTPException(status_code=400, detail=f"无效的 source: {source}，可选: env, local")
         if config_file.is_file():
-            with open(config_file, "r", encoding="utf-8") as f:
+            with open(config_file, encoding="utf-8") as f:
                 content = f.read()
         else:
             content = ""
@@ -1515,14 +1526,14 @@ def get_config(
         raise
     except Exception as e:
         logger.error("读取配置失败: %s", e, exc_info=True)
-        raise HTTPException(status_code=500, detail="读取配置失败")
+        raise HTTPException(status_code=500, detail="读取配置失败") from None
 
 
 @router.put("/config", tags=["Config"])
 def update_config(
     body: ConfigUpdateRequest,
     source: str = Query(default="env", description="env | local"),
-    request: Request = None,
+    request: Request = None,  # type: ignore[assignment]  # FastAPI 注入，可选默认
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ):
     """更新配置文件（需鉴权）。
@@ -1562,7 +1573,7 @@ def update_config(
         return {"path": str(config_file), "saved": True, "backup": backup_path, "source": source}
     except Exception as e:
         logger.error("更新配置失败: %s", e, exc_info=True)
-        raise HTTPException(status_code=500, detail="更新配置失败")
+        raise HTTPException(status_code=500, detail="更新配置失败") from None
 
 
 # --- Proxy Pool Management ---
@@ -1572,7 +1583,7 @@ _PROXY_TOGGLE_KEYS = ["PROXY_ENABLED_FOFA", "PROXY_ENABLED_HUNTER", "PROXY_ENABL
 
 def _get_proxy_file_path() -> FsPath:
     """代理文件绝对路径。"""
-    from ..config import ROOT_DIR, PROXY_FILE
+    from ..config import PROXY_FILE, ROOT_DIR
     p = FsPath(PROXY_FILE)
     if not p.is_absolute():
         p = ROOT_DIR / p
@@ -1671,16 +1682,16 @@ def _reload_proxy_pool():
 @router.get("/proxy/status", response_model=ProxyStatusResponse, tags=["Proxy"])
 def proxy_status():
     """获取代理池状态：代理列表、健康状态、组件开关。"""
-    from ..utils.proxy import get_proxy_pool
     from .. import config as _cfg
+    from ..utils.proxy import get_proxy_pool
 
     pool = get_proxy_pool()
 
     proxy_file = _get_proxy_file_path()
     if proxy_file.is_file():
         raw_lines = [
-            l for l in proxy_file.read_text(encoding="utf-8").splitlines()
-            if l.strip() and not l.strip().startswith("#")
+            ln for ln in proxy_file.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
         ]
     else:
         raw_lines = []
@@ -1713,6 +1724,7 @@ def proxy_status():
 async def proxy_test(body: ProxyTestRequest):
     """测试单个代理的连通性。"""
     import time as _time
+
     import requests as _requests
 
     url = body.url.strip()
@@ -1748,8 +1760,8 @@ def proxy_add(body: ProxyAddRequest):
     lines = []
     if path.is_file():
         lines = [
-            l.strip() for l in path.read_text(encoding="utf-8").splitlines()
-            if l.strip() and not l.strip().startswith("#")
+            ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
         ]
 
     if url in lines:
@@ -1766,8 +1778,9 @@ def proxy_add(body: ProxyAddRequest):
 @router.post("/proxy/batch-test", response_model=ProxyBatchTestResponse, tags=["Proxy"])
 async def proxy_batch_test(body: ProxyBatchTestRequest):
     """批量测试代理连通性（并发测试）。"""
-    import time as _time
     import asyncio
+    import time as _time
+
     import requests as _requests
 
     test_urls = ["https://www.baidu.com", "https://httpbin.org/ip"]
@@ -1807,7 +1820,7 @@ async def proxy_batch_test(body: ProxyBatchTestRequest):
 
     success_count = sum(1 for r in results if r["success"])
     return ProxyBatchTestResponse(
-        results=results,
+        results=[ProxyTestResponse(**r) for r in results],
         total=len(results),
         success_count=success_count,
         fail_count=len(results) - success_count,
@@ -1817,8 +1830,9 @@ async def proxy_batch_test(body: ProxyBatchTestRequest):
 @router.post("/proxy/batch-add", tags=["Proxy"])
 async def proxy_batch_add(body: ProxyBatchAddRequest):
     """批量添加代理（可选先测试后添加）。"""
-    import time as _time
     import asyncio
+    import time as _time
+
     import requests as _requests
 
     all_urls = [u.strip() for u in body.urls if u.strip()]
@@ -1874,8 +1888,8 @@ async def proxy_batch_add(body: ProxyBatchAddRequest):
     existing: set[str] = set()
     if path.is_file():
         existing = set(
-            l.strip() for l in path.read_text(encoding="utf-8").splitlines()
-            if l.strip() and not l.strip().startswith("#")
+            ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
         )
 
     # 3) 去重 + 写入
@@ -1912,8 +1926,8 @@ def proxy_remove(body: ProxyRemoveRequest):
         raise HTTPException(status_code=404, detail="代理文件不存在")
 
     lines = [
-        l.strip() for l in path.read_text(encoding="utf-8").splitlines()
-        if l.strip() and not l.strip().startswith("#")
+        ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
     ]
 
     if url not in lines:
@@ -2054,7 +2068,7 @@ def save_settings(body: SettingsSaveRequest):
         _write_env_local(dict(body.values))
     except Exception as e:
         logger.error("保存设置失败: %s", e, exc_info=True)
-        raise HTTPException(status_code=500, detail="保存配置失败")
+        raise HTTPException(status_code=500, detail="保存配置失败") from None
 
     logger.info("设置已保存并热重载: %d 项", len(body.values))
     return {"message": "已保存并生效", "updated": len(body.values)}

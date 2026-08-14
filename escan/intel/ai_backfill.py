@@ -112,9 +112,9 @@ def backfill_missing(limit: int | None = None, dry_run: bool = True,
     """
     from pathlib import Path
 
+    from ..agent.converter import _extract_fingerprint_from_yaml
     from ..utils.fofa_store import add_entry as _add_fofa_entry
     from ..utils.network import extract_tags_from_yaml, extract_yaml_id
-    from ..agent.converter import _extract_fingerprint_from_yaml
 
     generate = generate_fn or generate_query
     files = sorted(Path(POC_DIR).glob("*.yaml"))

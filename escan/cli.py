@@ -7,14 +7,14 @@
     escan pipeline search <query>         # 单条资产查询
 """
 
+import argparse
 import os
 import sys
 import time
-import argparse
 from pathlib import Path
 
-from .logging_config import setup_logging
 from .config import POC_DIR
+from .logging_config import setup_logging
 
 
 def cmd_agent_convert(args):
@@ -29,8 +29,8 @@ def cmd_agent_convert(args):
 
 
 def cmd_agent_batch(args):
-    from .agent.dedup import DedupIndex, check_batch, should_skip
     from .agent.converter import convert_batch
+    from .agent.dedup import DedupIndex, check_batch, should_skip
     setup_logging("escan")
 
     # 1. 查重检测（与 check 命令复用同一逻辑）
@@ -87,7 +87,7 @@ def cmd_agent_batch(args):
 
 
 def cmd_agent_check(args):
-    from .agent.dedup import DedupIndex, check_file, check_batch
+    from .agent.dedup import DedupIndex, check_batch, check_file, should_skip
     setup_logging("escan")
 
     input_path = args.input
@@ -158,8 +158,8 @@ def _parse_step_arg(value: str) -> list[int]:
         if not part:
             continue
         if "-" in part:
-            lo, hi = part.split("-", 1)
-            lo, hi = int(lo.strip()), int(hi.strip())
+            lo_s, hi_s = part.split("-", 1)
+            lo, hi = int(lo_s.strip()), int(hi_s.strip())
             if not (1 <= lo <= hi <= 4):
                 raise ValueError(f"步骤范围无效: {part}（允许 1-4）")
             steps.update(range(lo, hi + 1))
@@ -196,7 +196,7 @@ def cmd_pipeline_categorized(args):
         if not latest:
             print("错误: 未找到已有的输出目录")
             sys.exit(1)
-        from .pipeline.checkpoint import load_checkpoint, infer_checkpoint, get_resume_step
+        from .pipeline.checkpoint import get_resume_step, infer_checkpoint, load_checkpoint
         cp = load_checkpoint(latest)
         if cp:
             resume_step = get_resume_step(cp)
@@ -285,7 +285,7 @@ def cmd_pipeline_categorized_incremental(args):
         if not latest:
             print("错误: 未找到已有的输出目录")
             sys.exit(1)
-        from .pipeline.checkpoint import load_checkpoint, infer_checkpoint, get_resume_step
+        from .pipeline.checkpoint import get_resume_step, infer_checkpoint, load_checkpoint
         cp = load_checkpoint(latest)
         if cp:
             resume_step = get_resume_step(cp)
@@ -350,7 +350,7 @@ def cmd_pipeline_status(args):
         if cur is not None:
             s = get_db_stats(cur)
             if s:
-                print(f"\n=== 数据库统计 ===")
+                print("\n=== 数据库统计 ===")
                 print(f"POC 模板:     {s.get('template_count', 0)} 条")
                 print(f"扫描任务:     {s.get('task_count', 0)} 条")
                 print(f"发现资产:     {s.get('asset_count', 0)} 条")
@@ -364,10 +364,8 @@ def cmd_pipeline_status(args):
 
 
 def cmd_pipeline_search(args):
-    from .pipeline.orchestrator import _resolve_single_query_fn
+    from .pipeline.orchestrator import _build_region_clause, _resolve_single_query_fn
     from .utils.files import write_output
-
-    from .pipeline.orchestrator import _build_region_clause
 
     setup_logging("escan")
     engine = args.engine

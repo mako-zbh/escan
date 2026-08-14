@@ -11,11 +11,9 @@
 from __future__ import annotations
 
 import fnmatch
-import io
 import json
 import logging
 import tarfile
-import threading
 import urllib.request
 from pathlib import Path
 
@@ -209,7 +207,7 @@ class GithubRepoSource(SourceAdapter):
         files = sorted(extract_dir.rglob("*.yaml"))
         files += sorted(extract_dir.rglob("*.md"))
         truncated = False
-        for i, f in enumerate(files):
+        for _i, f in enumerate(files):
             if stop_event is not None and stop_event.is_set():
                 truncated = True
                 break

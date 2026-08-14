@@ -46,5 +46,39 @@ packages = [
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28.1",
+    "mypy>=2.3.0",
     "pytest>=9.0.3",
+    "ruff>=0.16.3",
 ]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+# 内置第三方源码（icp_query）与数据目录不参与 lint
+extend-exclude = [
+    "nuclei-poc", "output", "logs", "intel-md", "intel-xray", ".intel-cache",
+    "escan/pipeline/icp_query", "*.egg-info", ".venv",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+# 项目风格约定：防御性 except Exception 全覆盖、行宽由人工掌控
+ignore = [
+    "E501",   # 行宽（中文注释常超 100 列，交给 review 而非 lint）
+    "BLE001", # 防御性 blind except 是本项目显式约定（带日志）
+    "S110",   # try-except-pass 在守护性代码中普遍存在
+    "S112",   # try-except-continue 同理
+    "RUF013", # 隐式 Optional 标注属于渐进类型化，暂不强制
+    "B905",   # zip 配对列表均同源生成（DB 列名/行值），长度恒定；机械加 strict=False 收益低
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py" = ["F401"]  # 包公共 API 再导出
+
+
+[tool.mypy]
+python_version = "3.11"
+files = ["escan"]
+ignore_missing_imports = true
+# 渐进类型化：先覆盖带标注的函数（未标注函数体不检查，避免一次性扩散）

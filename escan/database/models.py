@@ -437,7 +437,7 @@ def get_current_version(cursor) -> int:
 
 def init_db(cursor):
     """创建所有表（IF NOT EXISTS 安全重复执行）。"""
-    for v, desc, sql in MIGRATIONS:
+    for _v, _desc, sql in MIGRATIONS:
         cursor.execute(sql)
     logger.info("数据库表初始化完成")
 

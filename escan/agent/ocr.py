@@ -1,8 +1,8 @@
 """GLM-OCR 本地图片识别"""
 
-import re
-import os
 import base64
+import os
+import re
 
 import requests
 

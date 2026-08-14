@@ -23,7 +23,10 @@ from pathlib import Path
 from .. import config
 from ..logging_config import get_logger
 from ..utils.network import is_ipv4
-from .icp import _build_session, _query_aizhan, query_ip138
+
+# query_ip138/_query_aizhan 在 _query_host_icp 内惰性导入：
+# 保持晚绑定（测试 monkeypatch 与循环依赖防护均依赖此设计）
+from .icp import _build_session
 
 logger = get_logger("pipeline.icp_enrich")
 
@@ -128,8 +131,8 @@ def _query_host_icp(host: str, session, stop_event: threading.Event | None = Non
     失败/无反查结果时爱站兜底（仅 IPv4）。
     各子步骤之间响应停止信号（单条 MIIT 查询本身仍会跑完当前请求）。
     """
-    from .miit_icp import query_icp_single
     from .icp import _query_aizhan, query_ip138
+    from .miit_icp import query_icp_single
 
     entries: list[dict] = []
 
@@ -211,8 +214,11 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
     """
     from ..database.connection import get_cursor
     from ..database.dao import (
-        list_asset_library_hosts, insert_icp_enrich_results, refresh_asset_library,
-        complete_scan_task, create_scan_task,
+        complete_scan_task,
+        create_scan_task,
+        insert_icp_enrich_results,
+        list_asset_library_hosts,
+        refresh_asset_library,
     )
 
     # icp_results 有 task_id 外键：无任务时自动创建（icp-enrich 类型）
@@ -277,7 +283,7 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
                 break
             if entries:
                 with get_cursor() as cur:
-                    if cur is not None:
+                    if cur is not None and task_id is not None:
                         insert_icp_enrich_results(cur, task_id, entries)
                 hit_count += len(entries)
             ok_count += 1

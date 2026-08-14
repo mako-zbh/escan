@@ -8,7 +8,7 @@ import os
 import subprocess
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
 
 from .. import config
 from ..logging_config import get_logger

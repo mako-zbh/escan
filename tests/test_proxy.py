@@ -4,11 +4,10 @@
 不依赖网络和文件系统，纯内存测试。
 """
 
-import pytest
 import sys
-import time
 from pathlib import Path
-from unittest.mock import patch
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from escan.utils import proxy as proxy_mod

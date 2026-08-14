@@ -17,9 +17,9 @@ ymicp 核心同步自上游 ICP_Query（https://github.com/HG-ha/ICP_Query，v0.
     print(format_output(results, label="模板名"))
 """
 
+import asyncio
 import os
 import sys
-import asyncio
 import threading
 import time
 from pathlib import Path

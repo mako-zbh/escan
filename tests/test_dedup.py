@@ -6,18 +6,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from escan.agent.dedup import (
-    DedupIndex,
-    check_dedup,
-    should_skip,
-    _parse_md_features,
     MATCH_CVE,
-    MATCH_FOFA_PATH,
     MATCH_FOFA,
+    MATCH_FOFA_PATH,
+    MATCH_NONE,
     MATCH_TITLE,
     MATCH_TITLE_HIGH,
-    MATCH_NONE,
+    DedupIndex,
+    _parse_md_features,
+    check_dedup,
+    should_skip,
 )
-
 
 SAMPLE_YAML = """id: test-sqli
 info:

@@ -17,7 +17,7 @@ import hmac
 import logging
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from fastapi import Header, HTTPException
@@ -79,11 +79,11 @@ def verify_credentials(username: str, password: str) -> bool:
 
 def create_access_token(username: str) -> tuple[str, datetime]:
     """签发 JWT，返回 (token, expires_at)。"""
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=_get_expire_hours())
+    expires_at = datetime.now(UTC) + timedelta(hours=_get_expire_hours())
     payload = {
         "sub": username,
         "exp": expires_at,
-        "iat": datetime.now(timezone.utc),
+        "iat": datetime.now(UTC),
     }
     token = jwt.encode(payload, _get_jwt_secret(), algorithm="HS256")
     return token, expires_at

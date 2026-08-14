@@ -7,7 +7,6 @@ xray 格式无法直接入库为 nuclei 模板（P2 只提取指纹/查询记入
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 
 import yaml
@@ -37,7 +36,7 @@ def _parse_xray(source: str, source_id: str, content: str) -> RawIntel:
             item.query = str(fp).strip()
         links = detail.get("links") or []
         if isinstance(links, list):
-            item.references = [str(l) for l in links]
+            item.references = [str(ln) for ln in links]
     return item
 
 

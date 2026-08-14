@@ -3,8 +3,8 @@
 import os
 import re
 import shutil
+
 from .. import config
-from ..logging_config import get_logger
 
 
 def is_ipv4(s: str) -> bool:
@@ -229,7 +229,8 @@ def extract_tags_from_yaml(filepath: str) -> str | None:
     3. 否则从 FOFA store 查询（按 template_id → fingerprint 顺序）
     """
     import yaml
-    from .fofa_store import get_fofa_by_template_id, get_fofa_by_fingerprint
+
+    from .fofa_store import get_fofa_by_fingerprint, get_fofa_by_template_id
 
     with open(filepath, encoding="utf-8") as f:
         content = f.read()

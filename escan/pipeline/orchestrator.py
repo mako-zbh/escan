@@ -15,19 +15,19 @@ import os
 import threading
 from pathlib import Path
 
-from ..config import OUTPUT_DIR
 from .. import config  # 运行时配置读取（config.getint 等，勿用快照常量）
+from ..config import OUTPUT_DIR
 from ..logging_config import get_logger
-from ..utils.network import extract_tags_from_yaml, is_ipv4, extract_host_port
 from ..utils.files import timestamp_dir
-from .fofa import query_fofa_multiple, query_fofa
-from .nuclei import scan as nuclei_scan_fn
-from .icp import query_ip as reverse_lookup_ip  # IP → 域名反查（仅 ip138）
+from ..utils.network import extract_host_port, extract_tags_from_yaml, is_ipv4
 from .cache import (
     get_cached_assets,
-    set_cached_assets,
     get_scan_stats,
+    set_cached_assets,
 )
+from .fofa import query_fofa, query_fofa_multiple
+from .icp import query_ip as reverse_lookup_ip  # IP → 域名反查（仅 ip138）
+from .nuclei import scan as nuclei_scan_fn
 
 logger = get_logger("pipeline.orchestrator")
 
@@ -203,7 +203,7 @@ def _asset_record(asset, engine: str, query_used: str) -> dict:
 
 def _collect_categorized_assets(
     yaml_files: list[str], out_dir: Path, engine: str = "fofa",
-    task_id: str = None, skip_existing: bool = False,
+    task_id: str | None = None, skip_existing: bool = False,
     region: str = "",
     stop_event: threading.Event | None = None,
     size: int = 100,
@@ -247,8 +247,8 @@ def _collect_categorized_assets(
         # 恢复模式：跳过已有资产文件
         if skip_existing and asset_file.is_file():
             assets = [
-                l for l in asset_file.read_text(encoding="utf-8").splitlines()
-                if l.strip()
+                ln for ln in asset_file.read_text(encoding="utf-8").splitlines()
+                if ln.strip()
             ]
             categorized[filename] = assets
             logger.info("  [%s] 跳过 (资产文件已存在) → %d 条", filename, len(assets))
@@ -343,8 +343,8 @@ def _collect_categorized_assets(
 
     # 写入扫描覆盖数据（先确保模板记录存在，满足 FK 约束）
     if task_id:
-        from ..database.dao import upsert_template_coverage
         from ..database.dao import upsert_poc_template as _upsert_tpl
+        from ..database.dao import upsert_template_coverage
         with get_cursor() as cur:
             if cur is not None:
                 for name, assets in categorized.items():
@@ -364,7 +364,7 @@ def _collect_categorized_assets(
 
 
 def run_categorized_step1(poc_path: str, out_dir: Path, engine: str = "fofa",
-                          task_id: str = None, skip_existing: bool = False,
+                          task_id: str | None = None, skip_existing: bool = False,
                           region: str = "",
                           stop_event: threading.Event | None = None,
                           size: int = 100,
@@ -393,7 +393,7 @@ def run_categorized_step1(poc_path: str, out_dir: Path, engine: str = "fofa",
 
 
 def run_categorized_step2(poc_path: str, out_dir: Path,
-                          task_id: str = None, skip_existing: bool = False,
+                          task_id: str | None = None, skip_existing: bool = False,
                           stop_event: threading.Event | None = None,
                           filter_str: str = "") -> int:
     """分类 Step 2：每个模板只扫描其专属资产，结果合并输出。"""
@@ -461,7 +461,7 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
 
         # 跳过格式异常的模板（如被 markdown 代码块包裹的 .yaml）
         try:
-            with open(tpath, "r", encoding="utf-8") as _tf:
+            with open(tpath, encoding="utf-8") as _tf:
                 _first_line = _tf.readline().strip()
             if _first_line.startswith("```") or not _first_line:
                 logger.warning("  [%s] 跳过（格式异常: %s）", name, tpath)
@@ -476,8 +476,8 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
         # 恢复模式：结果文件已存在则跳过
         if skip_existing and result_file.is_file():
             lines = [
-                l for l in result_file.read_text(encoding="utf-8").splitlines()
-                if l.strip()
+                ln for ln in result_file.read_text(encoding="utf-8").splitlines()
+                if ln.strip()
             ]
             coverage[name] = {"was_scanned": True, "hits_found": len(lines)}
             if lines:
@@ -492,8 +492,8 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
             continue
 
         assets = [
-            l for l in asset_file.read_text(encoding="utf-8").splitlines()
-            if l.strip()
+            ln for ln in asset_file.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
         ]
         if not assets:
             logger.debug("  [%s] 资产为空，跳过", name)
@@ -510,16 +510,16 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
         # 实时命中计数：每命中即累计，并按节奏推 SSE（前 10 条逐条，之后每 50 条一条）
         _hit_counter = {"n": 0}
 
-        def _on_nuclei_hit(line: str) -> None:
-            _hit_counter["n"] += 1
-            n = _hit_counter["n"]
+        def _on_nuclei_hit(line: str, _counter=_hit_counter, _name=name) -> None:
+            _counter["n"] += 1
+            n = _counter["n"]
             if n <= 10 or n % 50 == 0:
                 preview = line if len(line) <= 120 else line[:117] + "..."
-                tag = f"[{name}] 命中 #{n}"
+                tag = f"[{_name}] 命中 #{n}"
                 _log_scan_event(task_id, 2, "INFO", f"{tag}: {preview}")
 
-        def _on_nuclei_log(level: str, message: str) -> None:
-            _log_scan_event(task_id, 2, level.upper(), f"[{name}] {message}")
+        def _on_nuclei_log(level: str, message: str, _name=name) -> None:
+            _log_scan_event(task_id, 2, level.upper(), f"[{_name}] {message}")
 
         try:
             rc = nuclei_scan_fn(
@@ -548,8 +548,8 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
         hits = 0
         if result_file.is_file():
             lines = [
-                l for l in result_file.read_text(encoding="utf-8").splitlines()
-                if l.strip()
+                ln for ln in result_file.read_text(encoding="utf-8").splitlines()
+                if ln.strip()
             ]
             if lines:
                 all_lines.extend(f"[{name}] {line}" for line in lines)
@@ -574,8 +574,8 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
 
     # 写入扫描覆盖数据
     if task_id and coverage:
-        from ..database.dao import upsert_template_coverage
         from ..database.dao import upsert_poc_template as _upsert_tpl
+        from ..database.dao import upsert_template_coverage
         with get_cursor() as cur:
             if cur is not None:
                 for name, cov in coverage.items():
@@ -593,7 +593,7 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
     return total_hits
 
 
-def run_categorized_step3(out_dir: Path, task_id: str = None,
+def run_categorized_step3(out_dir: Path, task_id: str | None = None,
                           skip_existing: bool = False) -> int:
     """分类 Step 3：从每个模板的 nuclei 结果提取 host，保留模板标签（即时写入）。"""
     from ..database.connection import get_cursor
@@ -668,8 +668,8 @@ def run_categorized_step3(out_dir: Path, task_id: str = None,
 
     # 写入覆盖数据
     if task_id and template_hosts:
-        from ..database.dao import upsert_template_coverage
         from ..database.dao import upsert_poc_template as _upsert_tpl
+        from ..database.dao import upsert_template_coverage
         with get_cursor() as cur:
             if cur is not None:
                 for name in template_hosts:
@@ -681,7 +681,7 @@ def run_categorized_step3(out_dir: Path, task_id: str = None,
     return len(all_hosts)
 
 
-def run_categorized_step4(out_dir: Path, task_id: str = None,
+def run_categorized_step4(out_dir: Path, task_id: str | None = None,
                           skip_existing: bool = False,
                           processed_templates: set | None = None,
                           stop_event: threading.Event | None = None) -> int:
@@ -755,7 +755,7 @@ def run_categorized_step4(out_dir: Path, task_id: str = None,
 
         # Step A: IP → 域名反查（仅 ip138，并行）
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        all_results = []
+        all_results: list[dict] = []
         ip_domains: set[str] = set()
         ip_results: dict[str, dict | Exception] = {}
         with ThreadPoolExecutor(max_workers=config.getint("ICP_THREADS", "2")) as pool:
@@ -784,15 +784,15 @@ def run_categorized_step4(out_dir: Path, task_id: str = None,
 
         # 按原始 IP 顺序整理结果
         for ip in ips:
-            res = ip_results.get(ip)
-            if isinstance(res, Exception):
-                all_results.append({"ip": ip, "results": [], "error": str(res)})
-            else:
-                all_results.append(res)
+            entry = ip_results.get(ip)
+            if isinstance(entry, Exception):
+                all_results.append({"ip": ip, "results": [], "error": str(entry)})
+            elif entry is not None:
+                all_results.append(entry)
 
         # Step B: 域名 → MIIT ICP 备案（反查得到的域名 + nuclei 直接提取的域名）
-        from .miit_icp import query_icp_batch as miit_query_batch
         from .miit_icp import format_output as miit_format
+        from .miit_icp import query_icp_batch as miit_query_batch
 
         all_domains = list(ip_domains | set(domains))
         if all_domains:
@@ -849,8 +849,8 @@ def run_categorized_step4(out_dir: Path, task_id: str = None,
 
                     found_total += ips_with_data
 
-                    from ..database.dao import upsert_template_icp_stats
                     from ..database.dao import upsert_poc_template as _upsert_tpl
+                    from ..database.dao import upsert_template_icp_stats
                     _upsert_tpl(cur, {"id": template_name, "name": template_name})
                     upsert_template_icp_stats(cur, task_id, template_name, {
                         "ips_queried": len(ips),
@@ -875,8 +875,8 @@ def run_categorized_step4(out_dir: Path, task_id: str = None,
 
     # 写入覆盖数据
     if task_id and template_hosts:
-        from ..database.dao import upsert_template_coverage
         from ..database.dao import upsert_poc_template as _upsert_tpl
+        from ..database.dao import upsert_template_coverage
         with get_cursor() as cur:
             if cur is not None:
                 for name in template_hosts:
@@ -929,7 +929,7 @@ def _count_existing_assets(out_dir: Path) -> int:
     if cat_dir.is_dir():
         for f in cat_dir.iterdir():
             if f.name.endswith("_assets.txt"):
-                total += sum(1 for l in f.read_text(encoding="utf-8").splitlines() if l.strip())
+                total += sum(1 for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip())
     return total
 
 
@@ -939,14 +939,14 @@ def _count_existing_results(out_dir: Path) -> int:
     if cat_dir.is_dir():
         for f in cat_dir.iterdir():
             if f.name.endswith("_results.txt"):
-                total += sum(1 for l in f.read_text(encoding="utf-8").splitlines() if l.strip())
+                total += sum(1 for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip())
     return total
 
 
 def _count_existing_hosts(out_dir: Path) -> int:
     targets_file = out_dir / "targets.txt"
     if targets_file.is_file():
-        return sum(1 for l in targets_file.read_text(encoding="utf-8").splitlines() if l.strip())
+        return sum(1 for ln in targets_file.read_text(encoding="utf-8").splitlines() if ln.strip())
     return 0
 
 
@@ -992,11 +992,14 @@ def _resolve_resume_or_new(
         create_task_if_missing: 新建模式下是否创建 scan_task（incremental 不创建）
         resume_label: 恢复日志文案（如"恢复扫描"/"恢复增量扫描"）
     """
-    from .checkpoint import (
-        init_checkpoint, load_checkpoint, infer_checkpoint, get_resume_step,
-    )
     from ..database.connection import get_cursor
     from ..database.dao import create_scan_task
+    from .checkpoint import (
+        get_resume_step,
+        infer_checkpoint,
+        init_checkpoint,
+        load_checkpoint,
+    )
 
     if resume_from_dir is not None:
         # --- 恢复模式 ---
@@ -1070,7 +1073,7 @@ def _run_steps_234(
     Returns:
         (vuln_count, host_count, ip_count)
     """
-    from .checkpoint import mark_step_started, mark_step_completed
+    from .checkpoint import mark_step_completed, mark_step_started
     # checkpoint 的 task_id 参数：track_task=False 时传 None（与原 incremental 行为一致）
     ckpt_tid = task_id if track_task else None
 
@@ -1156,7 +1159,7 @@ def _run_steps_234(
 def run_categorized(
     poc_path: str | None = None, engine: str = "fofa",
     resume_from_dir: Path | None = None,
-    task_id: str = None,
+    task_id: str | None = None,
     stop_event: threading.Event | None = None,
     region: str = "",
     size: int = 100,
@@ -1174,7 +1177,7 @@ def run_categorized(
         poc_path = str(_cfg.ROOT_DIR / "nuclei-poc")
     from ..database.connection import get_cursor
     from ..database.dao import complete_scan_task
-    from .checkpoint import mark_step_started, mark_step_completed
+    from .checkpoint import mark_step_completed, mark_step_started
 
     out_dir, cp, task_id, resume_step, is_resume = _resolve_resume_or_new(
         scan_type="categorized", poc_path=poc_path, engine=engine,
@@ -1268,7 +1271,7 @@ def run_categorized(
 def run_categorized_incremental(
     poc_path: str | None = None, engine: str = "fofa",
     resume_from_dir: Path | None = None,
-    task_id: str = None,
+    task_id: str | None = None,
     stop_event: threading.Event | None = None,
     region: str = "",
     size: int = 100,
@@ -1282,7 +1285,7 @@ def run_categorized_incremental(
     if poc_path is None:
         from .. import config as _cfg
         poc_path = str(_cfg.ROOT_DIR / "nuclei-poc")
-    from .checkpoint import mark_step_started, mark_step_completed
+    from .checkpoint import mark_step_completed, mark_step_started
 
     out_dir, cp, task_id, resume_step, is_resume = _resolve_resume_or_new(
         scan_type="categorized_incremental", poc_path=poc_path, engine=engine,

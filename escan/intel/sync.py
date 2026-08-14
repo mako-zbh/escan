@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Callable
+from collections.abc import Callable
 
 from ..logging_config import get_logger
 from . import clean as intel_clean
@@ -41,8 +41,8 @@ def run_sync(
     opts = intel_clean.CleanOptions(auto_approve=auto_approve,
                                     dry_run=dry_run, backfill_ai=backfill_ai)
     index = DedupIndex(POC_DIR)
-    grand = {"imported": 0, "pending": 0, "duplicate": 0, "invalid": 0,
-             "rejected": 0, "items": 0, "sources": {}}
+    grand: dict = {"imported": 0, "pending": 0, "duplicate": 0, "invalid": 0,
+                   "rejected": 0, "items": 0, "sources": {}}
 
     for name in sources:
         if stop_event is not None and stop_event.is_set():

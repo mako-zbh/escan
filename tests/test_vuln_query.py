@@ -8,7 +8,6 @@
 routes.py 依赖 psycopg2，通过 sys.modules stub 避免安装。
 """
 
-import pytest
 import sys
 import types
 from pathlib import Path
