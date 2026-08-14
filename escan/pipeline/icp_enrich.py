@@ -121,16 +121,20 @@ def _save_checkpoint(task_id: str | None, data: dict) -> None:
     tmp.replace(cp)
 
 
-def _query_host_icp(host: str, session) -> list[dict]:
+def _query_host_icp(host: str, session, stop_event: threading.Event | None = None) -> list[dict]:
     """查询单个主机的备案，返回 [{ip, domain, icp_number, icp_api, source}]。
 
     策略：IP 反查用 ip138；备案查询用内置 icp_query（MIIT），
     失败/无反查结果时爱站兜底（仅 IPv4）。
+    各子步骤之间响应停止信号（单条 MIIT 查询本身仍会跑完当前请求）。
     """
     from .miit_icp import query_icp_single
     from .icp import _query_aizhan, query_ip138
 
     entries: list[dict] = []
+
+    def _stopped() -> bool:
+        return stop_event is not None and stop_event.is_set()
 
     def _append_miit_results(miit: dict, ip: str | None, fallback_domain: str) -> None:
         for r in miit.get("results") or []:
@@ -153,11 +157,13 @@ def _query_host_icp(host: str, session) -> list[dict]:
 
         # 2) 内置 icp_query（MIIT）按反查域名查询
         for domain in domains:
+            if _stopped():
+                return entries
             try:
                 _append_miit_results(query_icp_single(domain), host, domain)
             except Exception as e:
                 logger.debug("MIIT 查询失败 %s（%s）: %s", domain, host, e)
-        if entries:
+        if entries or _stopped():
             return entries
 
         # 3) 爱站兜底（IP 直查备案；无反查域名或 MIIT 全失败时）
@@ -204,8 +210,21 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
             task_id = create_scan_task(cur, "icp-enrich", "fofa", str(CHECKPOINT_DIR))
 
     cp = _load_checkpoint(task_id) if resume else {"processed": [], "failed": []}
+    if resume and cp.get("params"):
+        # 续跑恢复原始范围参数
+        p = cp["params"]
+        only_missing = p.get("only_missing", only_missing)
+        category = p.get("category", category)
+        province = p.get("province", province)
+        limit = p.get("limit", limit)
     processed: set[str] = set(cp.get("processed", []))
     failed: list[str] = list(cp.get("failed", []))
+
+    # 首轮保存时附带参数快照，供 --resume / 前端继续恢复范围
+    cp.setdefault("params", {
+        "only_missing": only_missing, "category": category,
+        "province": province, "limit": limit,
+    })
 
     with get_cursor() as cur:
         if cur is not None:
@@ -225,17 +244,24 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
     session = _build_session()
     ok_count = 0
     hit_count = 0
+    stopped = False
     processed_list = list(processed)
 
     for i, host in enumerate(hosts, start=1):
         if stop_event is not None and stop_event.is_set():
-            _log_event(task_id, "WARNING", f"ICP 补全已停止（{i - 1}/{total}）")
+            stopped = True
+            _log_event(task_id, "WARNING", f"ICP 补全已停止（{i - 1}/{total}），进度已保存，可继续/--resume 续跑")
             break
 
         _wait_cooldown()
         _throttle()
         try:
-            entries = _query_host_icp(host, session)
+            entries = _query_host_icp(host, session, stop_event=stop_event)
+            if stop_event is not None and stop_event.is_set():
+                # 主机查询中途被停止：当前主机结果不再入库，直接收尾
+                stopped = True
+                _log_event(task_id, "WARNING", f"ICP 补全已停止（处理到 {i}/{total}），进度已保存，可继续/--resume 续跑")
+                break
             if entries:
                 with get_cursor() as cur:
                     if cur is not None:
@@ -257,22 +283,23 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
             _save_checkpoint(task_id, {"processed": processed_list, "failed": failed})
             logger.info("ICP 补全进度: %d/%d（命中 %d 条备案）", i, total, hit_count)
 
-    # 收尾：刷新资产库 + 完成任务
+    # 收尾：刷新资产库；任务状态 —— 停止的任务保持 stopped（不覆盖回 completed）
     with get_cursor() as cur:
         if cur is not None:
             refresh_asset_library(cur)
-            if task_id:
+            if task_id and not stopped:
                 complete_scan_task(cur, task_id, "completed", {
                     "step1_assets": total,
                     "step4_icp": hit_count,
                 })
 
-    _log_event(task_id, "INFO",
-               f"ICP 补全完成：处理 {ok_count}/{total} 个主机，写入 {hit_count} 条备案")
+    if not stopped:
+        _log_event(task_id, "INFO",
+                   f"ICP 补全完成：处理 {ok_count}/{total} 个主机，写入 {hit_count} 条备案")
     _save_checkpoint(task_id, {"processed": processed_list, "failed": failed})
 
     return {
         "total": total, "processed": ok_count, "hits": hit_count,
-        "failed": len(failed),
+        "failed": len(failed), "stopped": stopped,
         "checkpoint": str(_checkpoint_path(task_id)),
     }

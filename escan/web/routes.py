@@ -845,6 +845,16 @@ async def resume_scan(task_id: str):
         if status != "stopped":
             raise HTTPException(status_code=400, detail=f"任务状态为 {status}，只能继续已停止的任务")
 
+        # ICP 补全任务：走 icp_enrich 的断点续跑（范围参数从 checkpoint 恢复）
+        if scan_type == "icp-enrich":
+            cur.execute(
+                "UPDATE scan_tasks SET status = 'running', error_message = NULL, completed_at = NULL WHERE task_id = %s",
+                (task_id,),
+            )
+            _start_icp_enrich_thread(task_id, True, "", "", None, resume=True)
+            logger.info("继续 ICP 补全: %s", task_id)
+            return {"task_id": task_id, "status": "running"}
+
         if not output_dir or not Path(output_dir).is_dir():
             raise HTTPException(status_code=400, detail=f"输出目录不存在: {output_dir}")
 
@@ -1048,6 +1058,36 @@ class IcpEnrichRequest(BaseModel):
     limit: int | None = None
 
 
+def _start_icp_enrich_thread(task_id: str, only_missing: bool, category: str,
+                             province: str, limit: int | None, resume: bool) -> None:
+    """启动 ICP 补全后台线程（trigger 与 resume 共用；线程结束自动清理 SSE）。"""
+    def _run():
+        stop_event = threading.Event()
+        _scan_stop_events[task_id] = stop_event
+        from ..pipeline.icp_enrich import run_icp_enrich
+        try:
+            run_icp_enrich(
+                task_id=task_id, only_missing=only_missing,
+                category=category, province=province,
+                limit=limit, stop_event=stop_event, resume=resume,
+            )
+        except Exception as e:
+            logger.error("ICP 补全任务异常: %s", e, exc_info=True)
+            with get_cursor() as cur:
+                if cur is not None:
+                    insert_scan_log(cur, task_id, None, "ERROR", f"ICP 补全失败: {e}")
+                    complete_scan_task(cur, task_id, "failed", {"error_message": str(e)})
+        finally:
+            _scan_stop_events.pop(task_id, None)
+            _scan_threads.pop(task_id, None)
+            sse_manager.close_task_sync(task_id)
+            sse_manager.close_task_sync(f"{task_id}:logs")
+
+    t = threading.Thread(target=_run, daemon=True)
+    _scan_threads[task_id] = t
+    t.start()
+
+
 @router.post("/icp/enrich", tags=["ICP"])
 async def trigger_icp_enrich(body: IcpEnrichRequest):
     """启动资产库 ICP 补全任务（后台执行，进度走 /api/scans/{task_id} 系列）。"""
@@ -1059,30 +1099,8 @@ async def trigger_icp_enrich(body: IcpEnrichRequest):
             raise HTTPException(status_code=503, detail="database not available")
         task_id = create_scan_task(cur, "icp-enrich", "fofa", "web-triggered")
 
-    def _run():
-        stop_event = threading.Event()
-        _scan_stop_events[task_id] = stop_event
-        from ..pipeline.icp_enrich import run_icp_enrich
-        try:
-            run_icp_enrich(
-                task_id=task_id, only_missing=body.only_missing,
-                category=body.category, province=body.province,
-                limit=body.limit, stop_event=stop_event,
-            )
-        except Exception as e:
-            logger.error("ICP 补全任务异常: %s", e, exc_info=True)
-            with get_cursor() as cur:
-                if cur is not None:
-                    insert_scan_log(cur, task_id, None, "ERROR", f"ICP 补全失败: {e}")
-                    complete_scan_task(cur, task_id, "failed", {"error_message": str(e)})
-        finally:
-            _scan_stop_events.pop(task_id, None)
-            sse_manager.close_task_sync(task_id)
-            sse_manager.close_task_sync(f"{task_id}:logs")
-
-    t = threading.Thread(target=_run, daemon=True)
-    _scan_threads[task_id] = t
-    t.start()
+    _start_icp_enrich_thread(task_id, body.only_missing, body.category,
+                             body.province, body.limit, resume=False)
     logger.info("启动 ICP 补全: %s only_missing=%s category=%s province=%s limit=%s",
                 task_id, body.only_missing, body.category, body.province, body.limit)
     return {"task_id": task_id, "status": "started"}
