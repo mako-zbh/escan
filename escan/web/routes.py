@@ -1067,6 +1067,7 @@ def _start_icp_enrich_thread(task_id: str, only_missing: bool, vuln_only: bool,
         stop_event = threading.Event()
         _scan_stop_events[task_id] = stop_event
         from ..pipeline.icp_enrich import run_icp_enrich
+        from .sse import sse_manager
         try:
             run_icp_enrich(
                 task_id=task_id, only_missing=only_missing, vuln_only=vuln_only,
