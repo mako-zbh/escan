@@ -161,11 +161,11 @@ class TestConcurrencyLimits:
         assert "上限" in resp.json()["detail"]
 
     def test_scan_under_limit_allowed(self, client, monkeypatch):
-        from escan.web import routes
+        from escan.web.routes import scans
         # 隔离副作用：不真建任务、不真启动扫描线程（本地有 DB 时也不污染）
-        monkeypatch.setattr(routes, "create_scan_task",
+        monkeypatch.setattr(scans, "create_scan_task",
                             lambda cur, task_type, engine, output_dir: "test-task")
-        monkeypatch.setattr(routes, "_run_scan_bg", lambda *a, **kw: None)
+        monkeypatch.setattr(scans, "_run_scan_bg", lambda *a, **kw: None)
         token = _login(client)
         resp = client.post("/api/scans", json={"type": "categorized", "engine": "fofa"},
                            headers={"Authorization": f"Bearer {token}"})
@@ -190,6 +190,7 @@ class TestConcurrencyLimits:
 
     def test_dead_threads_not_counted(self, client, monkeypatch):
         from escan.web import routes
+        from escan.web.routes import scans
 
         class DeadThread:
             def is_alive(self):
@@ -199,9 +200,9 @@ class TestConcurrencyLimits:
                             "d0000000-0000-0000-0000-000000000000", DeadThread())
         monkeypatch.setitem(routes._thread_kinds,
                             "d0000000-0000-0000-0000-000000000000", "scan")
-        monkeypatch.setattr(routes, "create_scan_task",
+        monkeypatch.setattr(scans, "create_scan_task",
                             lambda cur, task_type, engine, output_dir: "test-task")
-        monkeypatch.setattr(routes, "_run_scan_bg", lambda *a, **kw: None)
+        monkeypatch.setattr(scans, "_run_scan_bg", lambda *a, **kw: None)
         token = _login(client)
         resp = client.post("/api/scans", json={"type": "categorized", "engine": "fofa"},
                            headers={"Authorization": f"Bearer {token}"})
