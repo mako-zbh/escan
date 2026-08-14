@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import base64
+import random
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -19,6 +21,34 @@ from ..utils.retry import retry
 from ..utils.proxy import get_proxy, proxy_guard
 
 logger = get_logger("pipeline.fofa")
+
+# ---------------------------------------------------------------------------
+# 查询节流：进程内全局最小间隔 + 随机抖动
+# FOFA 代理对高频连打（同秒内多次查询）会触发反爬，直接掐断连接。
+# 所有查询路径（categorized / incremental / search）共用同一节流器。
+# ---------------------------------------------------------------------------
+_rate_lock = threading.Lock()
+_last_query_ts = 0.0
+
+
+def _throttle_fofa() -> None:
+    """查询前节流：保证相邻查询最小间隔（FOFA_DELAY）+ 随机抖动。
+
+    - 首个查询不等待；
+    - 间隔 = max(0, FOFA_DELAY - 距上次查询时长) + uniform(0, FOFA_DELAY*0.6)
+    - FOFA_DELAY <= 0 时完全禁用（直连官方 API 且自认可控时可关）
+    """
+    delay = config.getfloat("FOFA_DELAY", "2.5")
+    if delay <= 0:
+        return
+    global _last_query_ts
+    with _rate_lock:
+        now = time.monotonic()
+        wait = delay - (now - _last_query_ts)
+        _last_query_ts = now + max(wait, 0.0)
+    if wait > 0:
+        jitter = random.uniform(0, delay * 0.6)
+        time.sleep(wait + jitter)
 
 
 @dataclass
@@ -537,6 +567,7 @@ def query_fofa(query: str, size: int = FOFA_SIZE, label: str = "") -> list[FofaA
     自动选择模式：FOFA_KEY 存在 → 官方 API，否则 → 代理接口。
     label: 可选模板名，错误日志附带。
     """
+    _throttle_fofa()  # 全局节流 + 随机抖动，抑制代理反爬（高频连打触发掐断）
     try:
         if _use_official_api():
             return _query_official(query, size)

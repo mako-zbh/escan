@@ -157,6 +157,8 @@ FOFA_PROXY_COOKIE = _env("FOFA_PROXY_COOKIE")
 # FOFA 代理站页面密码（fancypig 页面加密）：会话失效时用其自动重新授权
 FOFA_PROXY_PAGEPWD = _env("FOFA_PROXY_PAGEPWD")
 FOFA_SIZE = getint("FOFA_SIZE", "100")
+# 查询最小间隔（秒）：FOFA 代理对高频连打会触发反爬掐断，节流 + 随机抖动抑制
+FOFA_DELAY = getfloat("FOFA_DELAY", "2.5")
 
 # --- Hunter（奇安信鹰图）---
 HUNTER_API_KEY = _env("HUNTER_API_KEY")

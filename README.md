@@ -116,6 +116,7 @@ uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 | `FOFA_API` | FOFA 代理接口地址 |
 | `FOFA_PROXY_COOKIE` | FOFA 代理 Cookie |
 | `FOFA_SIZE` | 每模板查询资产数（默认 `100`） |
+| `FOFA_DELAY` | FOFA 查询最小间隔秒数（默认 `2.5`，含随机抖动；代理反爬抑制，`0` 关闭） |
 | `HUNTER_API_KEY` | Hunter 官方 API Key（推荐） |
 | `HUNTER_API` | Hunter 官方 API（默认 `https://hunter.qianxin.com/openApi/search`） |
 | `HUNTER_SIZE` | 每模板查询资产数（默认 `100`） |
