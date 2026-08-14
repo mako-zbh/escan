@@ -234,7 +234,7 @@ async def auth_check(authorization: str | None = Header(default=None)):
 # --- Stats ---
 
 @router.get("/stats", response_model=StatsResponse, tags=["System"])
-async def stats():
+def stats():
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -242,7 +242,7 @@ async def stats():
 
 
 @router.get("/severity", tags=["System"])
-async def severity():
+def severity():
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -256,7 +256,7 @@ async def severity():
 # --- Templates ---
 
 @router.get("/templates", response_model=TemplateListResponse, tags=["Templates"])
-async def list_templates(
+def list_templates(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0, le=100000),
     severity: str = Query(default=""),
@@ -349,7 +349,7 @@ async def list_templates(
 
 
 @router.get("/templates/{template_id}", response_model=TemplateDetailResponse, tags=["Templates"])
-async def template_detail(template_id: str):
+def template_detail(template_id: str):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -404,7 +404,7 @@ async def template_detail(template_id: str):
 
 
 @router.get("/templates/{template_id}/urls", tags=["Templates"])
-async def template_urls(template_id: str, task_id: str = Query(default="")):
+def template_urls(template_id: str, task_id: str = Query(default="")):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -440,7 +440,7 @@ async def template_urls(template_id: str, task_id: str = Query(default="")):
 
 
 @router.get("/templates/{template_id}/domains", tags=["Templates"])
-async def template_domains(template_id: str, task_id: str = Query(default="")):
+def template_domains(template_id: str, task_id: str = Query(default="")):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -465,7 +465,7 @@ async def template_domains(template_id: str, task_id: str = Query(default="")):
 
 
 @router.get("/templates/{template_id}/icp", tags=["Templates"])
-async def template_icp(template_id: str, task_id: str = Query(default="")):
+def template_icp(template_id: str, task_id: str = Query(default="")):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -497,7 +497,7 @@ async def template_icp(template_id: str, task_id: str = Query(default="")):
 
 
 @router.get("/templates/{template_id}/vulns", tags=["Templates"])
-async def template_vulns(template_id: str, task_id: str = Query(default="")):
+def template_vulns(template_id: str, task_id: str = Query(default="")):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -524,7 +524,7 @@ async def template_vulns(template_id: str, task_id: str = Query(default="")):
 # --- Tasks ---
 
 @router.get("/tasks", response_model=TaskListResponse, tags=["Tasks"])
-async def list_tasks(
+def list_tasks(
     limit: int = Query(default=20, ge=1, le=200),
     offset: int = Query(default=0, ge=0, le=100000),
 ):
@@ -665,7 +665,7 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
 
 
 @router.post("/scans", response_model=ScanTriggerResponse, status_code=200, tags=["Scans"])
-async def trigger_scan(body: ScanTriggerRequest):
+def trigger_scan(body: ScanTriggerRequest):
     scan_type = body.type
     poc = body.poc or POC_DIR
     engine = body.engine
@@ -716,7 +716,7 @@ async def trigger_scan(body: ScanTriggerRequest):
 
 
 @router.get("/scans/{task_id}", tags=["Scans"])
-async def scan_status(task_id: str):
+def scan_status(task_id: str):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -736,7 +736,7 @@ async def scan_status(task_id: str):
 
 
 @router.get("/scans/{task_id}/logs", tags=["Scans"])
-async def scan_logs(
+def scan_logs(
     task_id: str,
     since: int = Query(default=0),
     limit: int = Query(default=200, ge=1, le=2000),
@@ -793,7 +793,7 @@ async def scan_logs_stream(task_id: str, token: str | None = Query(default=None)
 
 
 @router.post("/scans/{task_id}/stop", tags=["Scans"])
-async def stop_scan(task_id: str):
+def stop_scan(task_id: str):
     stop_event = _scan_stop_events.get(task_id)
 
     if stop_event is not None:
@@ -826,7 +826,7 @@ async def stop_scan(task_id: str):
 
 
 @router.post("/scans/{task_id}/resume", tags=["Scans"])
-async def resume_scan(task_id: str):
+def resume_scan(task_id: str):
     from pathlib import Path
 
     with get_cursor() as cur:
@@ -882,7 +882,7 @@ async def resume_scan(task_id: str):
 
 
 @router.delete("/scans/{task_id}/logs", tags=["Scans"])
-async def delete_scan_logs(task_id: str):
+def delete_scan_logs(task_id: str):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
@@ -892,7 +892,7 @@ async def delete_scan_logs(task_id: str):
 
 
 @router.delete("/scans/{task_id}", tags=["Scans"])
-async def delete_scan_task(task_id: str):
+def delete_scan_task(task_id: str):
     if task_id in _scan_threads:
         stop_event = _scan_stop_events.get(task_id)
         if stop_event:
@@ -911,7 +911,7 @@ async def delete_scan_task(task_id: str):
 # --- ICP Query ---
 
 @router.post("/icp/query", tags=["ICP"])
-async def icp_query(body: ICPQueryRequest):
+def icp_query(body: ICPQueryRequest):
     search = body.search.strip()
     if not search:
         raise HTTPException(status_code=400, detail="请提供查询关键词（域名/单位名称）")
@@ -933,7 +933,7 @@ async def icp_query(body: ICPQueryRequest):
 # --- Assets（资产库） ---
 
 @router.get("/assets", tags=["Assets"])
-async def list_assets(
+def list_assets(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0, le=100000),
     category: str = Query(default=""),
@@ -956,7 +956,7 @@ async def list_assets(
 
 
 @router.get("/assets/stats", tags=["Assets"])
-async def asset_stats():
+def asset_stats():
     """资产库聚类统计（分类/省份/指纹/主体/漏洞/引擎分布）。"""
     from ..database.dao import get_asset_library_stats
     with get_cursor() as cur:
@@ -966,7 +966,7 @@ async def asset_stats():
 
 
 @router.get("/assets/host-ports", tags=["Assets"])
-async def asset_host_ports(host: str = Query(default="")):
+def asset_host_ports(host: str = Query(default="")):
     """同主机全部端口资产（端口概览展开）。"""
     if not host.strip():
         raise HTTPException(status_code=400, detail="host 不能为空")
@@ -978,7 +978,7 @@ async def asset_host_ports(host: str = Query(default="")):
 
 
 @router.get("/assets/export", tags=["Assets"])
-async def asset_export(
+def asset_export(
     category: str = Query(default=""),
     icp_province: str = Query(default=""),
     has_icp: str = Query(default=""),
@@ -1020,7 +1020,7 @@ async def asset_export(
 
 
 @router.post("/assets/refresh", tags=["Assets"])
-async def asset_refresh():
+def asset_refresh():
     """手动刷新资产库（全量聚合），返回行数与耗时。"""
     import time as _time
     from ..database.dao import refresh_asset_library
@@ -1035,7 +1035,7 @@ async def asset_refresh():
 
 
 @router.get("/assets/{host}/{port}", tags=["Assets"])
-async def asset_detail(host: str, port: int):
+def asset_detail(host: str, port: int):
     """资产详情画像。scheme 按常见顺序回退探测（http → https → 默认 http）。"""
     from ..database.dao import get_asset_library_detail
     with get_cursor() as cur:
@@ -1089,7 +1089,7 @@ def _start_icp_enrich_thread(task_id: str, only_missing: bool, category: str,
 
 
 @router.post("/icp/enrich", tags=["ICP"])
-async def trigger_icp_enrich(body: IcpEnrichRequest):
+def trigger_icp_enrich(body: IcpEnrichRequest):
     """启动资产库 ICP 补全任务（后台执行，进度走 /api/scans/{task_id} 系列）。"""
     if body.limit is not None and not (1 <= body.limit <= 50000):
         raise HTTPException(status_code=400, detail="limit 需在 1-50000 之间")
@@ -1109,7 +1109,7 @@ async def trigger_icp_enrich(body: IcpEnrichRequest):
 # --- Vulnerabilities ---
 
 @router.get("/vulnerabilities", response_model=VulnerabilityListResponse, tags=["Vulnerabilities"])
-async def list_vulnerabilities(
+def list_vulnerabilities(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0, le=100000),
     severity: str = Query(default=""),
@@ -1154,7 +1154,7 @@ async def list_vulnerabilities(
 
 
 @router.get("/vulnerabilities/export", tags=["Vulnerabilities"])
-async def vulnerabilities_export(
+def vulnerabilities_export(
     severity: str = Query(default=""),
     search: str = Query(default=""),
     has_icp: str = Query(default=""),
@@ -1334,7 +1334,7 @@ def _check_admin_access(request: Request, x_admin_token: str | None) -> None:
 
 
 @router.get("/config", tags=["Config"])
-async def get_config(
+def get_config(
     source: str = Query(default="env", description="env | local"),
     request: Request = None,
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
@@ -1373,7 +1373,7 @@ async def get_config(
 
 
 @router.put("/config", tags=["Config"])
-async def update_config(
+def update_config(
     body: ConfigUpdateRequest,
     source: str = Query(default="env", description="env | local"),
     request: Request = None,
@@ -1523,7 +1523,7 @@ def _reload_proxy_pool():
 
 
 @router.get("/proxy/status", response_model=ProxyStatusResponse, tags=["Proxy"])
-async def proxy_status():
+def proxy_status():
     """获取代理池状态：代理列表、健康状态、组件开关。"""
     from ..utils.proxy import get_proxy_pool
     from .. import config as _cfg
@@ -1594,7 +1594,7 @@ async def proxy_test(body: ProxyTestRequest):
 
 
 @router.post("/proxy/add", tags=["Proxy"])
-async def proxy_add(body: ProxyAddRequest):
+def proxy_add(body: ProxyAddRequest):
     """向代理文件追加一个代理。"""
     url = body.url.strip()
     path = _get_proxy_file_path()
@@ -1757,7 +1757,7 @@ async def proxy_batch_add(body: ProxyBatchAddRequest):
 
 
 @router.delete("/proxy/remove", tags=["Proxy"])
-async def proxy_remove(body: ProxyRemoveRequest):
+def proxy_remove(body: ProxyRemoveRequest):
     """从代理文件删除一个代理。"""
     url = body.url.strip()
     path = _get_proxy_file_path()
@@ -1782,7 +1782,7 @@ async def proxy_remove(body: ProxyRemoveRequest):
 
 
 @router.put("/proxy/toggle", tags=["Proxy"])
-async def proxy_toggle(body: ProxyToggleRequest):
+def proxy_toggle(body: ProxyToggleRequest):
     """更新各组件的代理开关（写 .env）。"""
     env_data = _read_dotenv()
 
@@ -1812,7 +1812,7 @@ async def proxy_toggle(body: ProxyToggleRequest):
 
 
 @router.post("/config/reload", tags=["Config"])
-async def config_reload():
+def config_reload():
     """重新加载 .env / .env.local 配置文件，无需重启服务。
 
     修改配置文件后调用此端点使配置立即生效。

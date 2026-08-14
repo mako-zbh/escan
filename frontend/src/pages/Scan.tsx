@@ -42,14 +42,20 @@ export default function Scan() {
   const [region, setRegion] = useState('');
   const [assetSize, setAssetSize] = useState('100');
 
-  // Polling / SSE
-  const activeTask = tasks.find(t => t.status === 'running');
-  const { data: progress, connected: progressConnected } = useSSE(activeTask?.task_id ?? null);
-  const { logs: sseLogs, connected: sseConnected } = useSSELogs(activeTask?.task_id ?? null);
-
-  // Log viewer state
+  // Log viewer state（须在 SSE hook 之前声明：实时流订阅目标依赖它）
   const [logViewerTask, setLogViewerTask] = useState<string | null>(null);
   const [logViewerLogs, setLogViewerLogs] = useState<SSELogEvent[]>([]);
+
+  // Polling / SSE
+  const activeTask = tasks.find(t => t.status === 'running');
+  // 日志实时流订阅目标：正在查看且仍在运行的任务优先
+  // （修复多任务并存时查看非首个 running 任务日志不实时的问题），
+  // 否则回退到第一个运行中任务
+  const logViewerRunning = !!logViewerTask && tasks.some(t => t.task_id === logViewerTask && t.status === 'running');
+  const liveLogTask = logViewerRunning ? logViewerTask : (activeTask?.task_id ?? null);
+  const { data: progress, connected: progressConnected } = useSSE(activeTask?.task_id ?? null);
+  const { logs: sseLogs, connected: sseConnected } = useSSELogs(liveLogTask);
+
   const pollRef = useRef<ReturnType<typeof setInterval>>(undefined);
 
   // Confirm dialog
@@ -126,8 +132,9 @@ export default function Scan() {
 
   const handleViewLogs = async (taskId: string) => {
     setLogViewerTask(taskId);
-    if (taskId === activeTask?.task_id) {
-      // 使用 SSE 实时日志数据
+    const isRunning = tasks.some(t => t.task_id === taskId && t.status === 'running');
+    if (isRunning) {
+      // 运行中任务：直接挂 SSE 实时流（无论是否为列表第一个 running）
       setLogViewerLogs(sseLogs);
     } else {
       try {
@@ -139,12 +146,12 @@ export default function Scan() {
     }
   };
 
-  // Sync SSE logs to log viewer when watching active task
+  // Sync SSE logs to log viewer when watching the live-log task
   useEffect(() => {
-    if (logViewerTask && logViewerTask === activeTask?.task_id) {
+    if (logViewerTask && logViewerTask === liveLogTask) {
       void Promise.resolve().then(() => setLogViewerLogs(sseLogs));
     }
-  }, [sseLogs, logViewerTask, activeTask]);
+  }, [sseLogs, logViewerTask, liveLogTask]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -260,7 +267,7 @@ export default function Scan() {
       {logViewerTask && (
         <LogViewer
           logs={logViewerLogs}
-          connected={logViewerTask === activeTask?.task_id ? sseConnected : false}
+          connected={logViewerTask === liveLogTask ? sseConnected : false}
           onClose={() => setLogViewerTask(null)}
         />
       )}
