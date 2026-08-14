@@ -88,15 +88,28 @@ def _proxy_origin() -> str:
 
 
 def _proxy_headers(extra: dict | None = None) -> dict:
-    """构造代理请求通用头。Cookie 由 requests.Session 管理，不在这里写死。"""
+    """构造代理请求通用头 —— 对齐真实浏览器请求特征（反爬检测）。
+
+    实测（浏览器 DevTools）该代理会拦截特征不符的客户端：
+    - Accept 必须是 text/html 系（AJAX 风格 application/json 会被掐断）
+    - 不能带 X-Requested-With: XMLHttpRequest
+    - 需带 Cache-Control / Upgrade-Insecure-Requests
+    Cookie 由 requests.Session 管理，不在这里写死。
+    """
     origin = _proxy_origin()
     h = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.7060.96 Safari/537.36",
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "Accept-Language": "zh-CN,zh;q=0.9",
-        "X-Requested-With": "XMLHttpRequest",
+        "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/151.0.0.0 Safari/537.36 Edg/151.0.0.0"),
+        "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+                   "image/avif,image/webp,image/apng,*/*;q=0.8,"
+                   "application/signed-exchange;v=b3;q=0.7"),
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6",
+        "Cache-Control": "max-age=0",
+        "Upgrade-Insecure-Requests": "1",
         "Origin": origin,
+        # 会话级默认 Referer 保持授权页（fancypig 授权流程用）；
+        # 查询类请求在各自函数内显式覆盖为 fofa1.php
         "Referer": f"{origin}/fofa-vip",
     }
     if extra:
@@ -433,7 +446,8 @@ def _post_query(query: str, size: int) -> tuple[requests.Response, str]:
     with proxy_guard(proxies):
         resp = sess.post(
             api_url, data=body,
-            headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
+            headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                     "Referer": f"{_proxy_origin()}/fofa/fofa1.php"},
             timeout=180, proxies=proxies,
             allow_redirects=False,
         )
@@ -516,7 +530,8 @@ def _query_proxy(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
     raise RuntimeError("FOFA 代理接口错误: 频率限制重试次数耗尽")
 
 
-@retry(max_retries=2, base_delay=2.0)
+# 代理服务存在间歇性空响应/断连，重试次数与退避适当放宽
+@retry(max_retries=3, base_delay=3.0)
 def query_fofa(query: str, size: int = FOFA_SIZE, label: str = "") -> list[FofaAsset]:
     """查询 FOFA 资产，返回去重后的 FofaAsset 列表。
     自动选择模式：FOFA_KEY 存在 → 官方 API，否则 → 代理接口。
