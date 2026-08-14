@@ -13,7 +13,7 @@ import requests
 
 from .. import config
 from ..config import (
-    HUNTER_API, HUNTER_SIZE,
+    HUNTER_API,
     HUNTER_PROXY_API,
     HUNTER_DELAY, HUNTER_RETRY_DELAY,
 )
@@ -104,8 +104,12 @@ def translate_fofa_to_hunter(query: str) -> str:
     return translated
 
 
-def _query_official(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
+def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
     """通过 Hunter 官方 API 查询，使用 API key 认证。"""
+    if size is None:
+        size = config.getint("HUNTER_SIZE", "100")
+    if size is None:
+        size = config.getint("HUNTER_SIZE", "100")
     hunter_query = translate_fofa_to_hunter(query)
 
     if not hunter_query:
@@ -202,8 +206,12 @@ def _query_official(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
     return result
 
 
-def _query_proxy(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
+def _query_proxy(query: str, size: int | None = None) -> list[FofaAsset]:
     """通过代理接口查询 Hunter，使用 Cookie 认证。"""
+    if size is None:
+        size = config.getint("HUNTER_SIZE", "100")
+    if size is None:
+        size = config.getint("HUNTER_SIZE", "100")
     from urllib.parse import urlencode
 
     hunter_query = translate_fofa_to_hunter(query)
@@ -291,7 +299,7 @@ def _query_proxy(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
     return result
 
 
-def query_hunter(query: str, size: int = HUNTER_SIZE,
+def query_hunter(query: str, size: int | None = None,
                 label: str = "") -> list[FofaAsset]:
     """查询 Hunter 资产，返回去重后的 FofaAsset 列表。
 
@@ -314,7 +322,7 @@ def query_hunter(query: str, size: int = HUNTER_SIZE,
 query_hunter = retry(max_retries=2, base_delay=2.0)(query_hunter)
 
 
-def query_hunter_multiple(queries: list[str], size: int = HUNTER_SIZE,
+def query_hunter_multiple(queries: list[str], size: int | None = None,
                          label: str = "") -> list[FofaAsset]:
     """批量查询多条 Hunter 语句，按去重键合并。label: 可选模板名。"""
     seen: dict[tuple, FofaAsset] = {}

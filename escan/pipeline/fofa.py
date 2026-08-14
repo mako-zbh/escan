@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 import requests
 
 from .. import config
-from ..config import FOFA_SIZE, FOFA_OFFICIAL_API
+from ..config import FOFA_OFFICIAL_API
 from ..logging_config import get_logger
 from ..utils.retry import retry
 from ..utils.proxy import get_proxy, proxy_guard
@@ -414,12 +414,14 @@ def _detect_proxy_type() -> str:
     return "hacktwohub"
 
 
-def _query_shenxd(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
+def _query_shenxd(query: str, size: int | None = None) -> list[FofaAsset]:
     """通过 shenxd 代理（HTML 表格接口）查询。
 
     协议：POST query=<FOFA语句>&fofa_ts=<数量>，返回 HTML 表格。
     Cookie 失效时服务端返回 302（到登录页）。
     """
+    if size is None:
+        size = config.getint("FOFA_SIZE", "100")
     from urllib.parse import urlencode
     api_url = config.get("FOFA_API")
     sess = _get_proxy_session()
@@ -482,11 +484,13 @@ def _query_shenxd(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
     raise RuntimeError("FOFA 代理(shenxd) 接口错误: 频率限制重试次数耗尽")
 
 
-def _query_official(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
+def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
     """通过 FOFA 官方 API 查询，使用 API key 认证。
 
     GET https://fofa.info/api/v1/search/all
     """
+    if size is None:
+        size = config.getint("FOFA_SIZE", "100")
     qbase64 = base64.b64encode(query.encode()).decode()
     params = {
         "key": config.get("FOFA_KEY"),
@@ -556,13 +560,15 @@ def _post_query(query: str, size: int) -> tuple[requests.Response, str]:
     return resp, "other"
 
 
-def _query_proxy(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
+def _query_proxy(query: str, size: int | None = None) -> list[FofaAsset]:
     """通过代理接口查询，自动维护会话授权。
 
     会话策略：
     - 复用进程级 Session（含 mk_encrypt_* 授权 Cookie），避免每次查询都重新登录
     - 命中 fancypig 页面密码拦截页时，用 FOFA_PROXY_PAGEPWD 自动重新授权后重试一次
     """
+    if size is None:
+        size = config.getint("FOFA_SIZE", "100")
     auth_retried = False
     max_rate_limit_retries = 3
     for rate_attempt in range(max_rate_limit_retries + 1):
@@ -623,11 +629,13 @@ def _query_proxy(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
 
 # 代理服务存在间歇性空响应/断连，重试次数与退避适当放宽
 @retry(max_retries=3, base_delay=3.0)
-def query_fofa(query: str, size: int = FOFA_SIZE, label: str = "") -> list[FofaAsset]:
+def query_fofa(query: str, size: int | None = None, label: str = "") -> list[FofaAsset]:
     """查询 FOFA 资产，返回去重后的 FofaAsset 列表。
     自动选择模式：FOFA_KEY 存在 → 官方 API，否则 → 代理接口。
     label: 可选模板名，错误日志附带。
     """
+    if size is None:
+        size = config.getint("FOFA_SIZE", "100")
     _throttle_fofa()  # 全局节流 + 随机抖动，抑制代理反爬（高频连打触发掐断）
     try:
         if _use_official_api():
@@ -642,9 +650,11 @@ def query_fofa(query: str, size: int = FOFA_SIZE, label: str = "") -> list[FofaA
         raise
 
 
-def query_fofa_multiple(queries: list[str], size: int = FOFA_SIZE,
+def query_fofa_multiple(queries: list[str], size: int | None = None,
                          label: str = "") -> list[FofaAsset]:
     """批量查询多条 FOFA 语句，按去重键合并。label: 可选模板名。"""
+    if size is None:
+        size = config.getint("FOFA_SIZE", "100")
     seen: dict[tuple, FofaAsset] = {}
     for i, query in enumerate(queries):
         if i > 0:

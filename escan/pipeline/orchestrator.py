@@ -15,7 +15,7 @@ import os
 import threading
 from pathlib import Path
 
-from ..config import POC_DIR, SEARCH_ENGINE, ICP_THREADS
+from ..config import OUTPUT_DIR
 from ..logging_config import get_logger
 from ..utils.network import extract_tags_from_yaml, is_ipv4, extract_host_port
 from ..utils.files import timestamp_dir
@@ -757,7 +757,7 @@ def run_categorized_step4(out_dir: Path, task_id: str = None,
         all_results = []
         ip_domains: set[str] = set()
         ip_results: dict[str, dict | Exception] = {}
-        with ThreadPoolExecutor(max_workers=ICP_THREADS) as pool:
+        with ThreadPoolExecutor(max_workers=config.getint("ICP_THREADS", "2")) as pool:
             futures = {pool.submit(reverse_lookup_ip, ip): ip for ip in ips}
             for future in as_completed(futures):
                 ip = futures[future]
@@ -1024,7 +1024,7 @@ def _resolve_resume_or_new(
     else:
         # --- 新建模式 ---
         out_dir = timestamp_dir(
-            os.path.join(os.path.dirname(POC_DIR), "output", "pipeline")
+            os.path.join(OUTPUT_DIR, "pipeline")
         )
         logger.info("开始%s (%s)，输出目录: %s", resume_label, engine.upper(), out_dir)
         if task_id:
@@ -1153,7 +1153,7 @@ def _run_steps_234(
 
 
 def run_categorized(
-    poc_path: str = POC_DIR, engine: str = SEARCH_ENGINE,
+    poc_path: str | None = None, engine: str = "fofa",
     resume_from_dir: Path | None = None,
     task_id: str = None,
     stop_event: threading.Event | None = None,
@@ -1168,6 +1168,9 @@ def run_categorized(
     stop_event: 可选，用于外部停止扫描。
     region: 可选地域筛选，如 "CN" → country="CN"，"北京" → region="北京"
     """
+    if poc_path is None:
+        from .. import config as _cfg
+        poc_path = str(_cfg.ROOT_DIR / "nuclei-poc")
     from ..database.connection import get_cursor
     from ..database.dao import complete_scan_task
     from .checkpoint import mark_step_started, mark_step_completed
@@ -1262,7 +1265,7 @@ def run_categorized(
 
 
 def run_categorized_incremental(
-    poc_path: str = POC_DIR, engine: str = SEARCH_ENGINE,
+    poc_path: str | None = None, engine: str = "fofa",
     resume_from_dir: Path | None = None,
     task_id: str = None,
     stop_event: threading.Event | None = None,
@@ -1275,6 +1278,9 @@ def run_categorized_incremental(
     stop_event: 可选，用于外部停止扫描。
     region: 可选地域筛选，如 "CN" → country="CN"，"北京" → region="北京"
     """
+    if poc_path is None:
+        from .. import config as _cfg
+        poc_path = str(_cfg.ROOT_DIR / "nuclei-poc")
     from .checkpoint import mark_step_started, mark_step_completed
 
     out_dir, cp, task_id, resume_step, is_resume = _resolve_resume_or_new(

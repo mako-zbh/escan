@@ -326,3 +326,24 @@ export interface AssetDetail {
   vulns: Array<{ url: string; severity: string | null; template_name: string | null; scanned_at: string | null }>;
   tasks: Array<{ task_id: string; task_type: string; status: string; started_at: string | null; completed_at: string | null }>;
 }
+
+// 设置页
+export interface SettingsFieldMeta {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'select' | 'switch' | 'number';
+  default: string;
+  group: string;
+  options?: Array<[string, string]>;
+  readonly?: boolean;
+  description?: string;
+}
+
+export interface SettingsMetaResponse {
+  groups: string[];
+  fields: SettingsFieldMeta[];
+}
+
+export interface SettingsValuesResponse {
+  values: Record<string, string>;
+}

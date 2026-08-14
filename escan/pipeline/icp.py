@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
 from .. import config
-from ..config import ICP_THREADS, ICP_DELAY
+from .. import config
 from ..logging_config import get_logger
 from ..utils.network import is_ipv4, get_main_domain
 from ..utils.proxy import get_proxy, proxy_guard
@@ -283,12 +283,14 @@ def batch_query_icp_api(
 # IP 域名反查（仅 ip138）
 # ---------------------------------------------------------------------------
 
-def query_ip(ip: str, delay: float = ICP_DELAY) -> dict:
+def query_ip(ip: str, delay: float | None = None) -> dict:
     """查询单个 IP 的域名信息（仅 ip138）。
 
     Returns:
         {"ip": ..., "results": list[dict], "error": str | None}
     """
+    if delay is None:
+        delay = config.getfloat("ICP_DELAY", "5.0")
     jitter = random.uniform(-1.0, 1.0)
     if delay + jitter > 0:
         time.sleep(delay + jitter)
@@ -318,10 +320,14 @@ def query_ip(ip: str, delay: float = ICP_DELAY) -> dict:
 
 def batch_query_icp(
     ips: list[str],
-    threads: int = ICP_THREADS,
-    delay: float = ICP_DELAY,
+    threads: int | None = None,
+    delay: float | None = None,
 ) -> list[dict]:
     """批量查询多个 IP 的域名和备案信息（聚合爱站 + ip138）。"""
+    if threads is None:
+        threads = config.getint("ICP_THREADS", "2")
+    if delay is None:
+        delay = config.getfloat("ICP_DELAY", "5.0")
     logger.info("ICP 查询 %d 个 IP，%d 线程，间隔 %.1fs", len(ips), threads, delay)
 
     results = []

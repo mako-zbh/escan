@@ -6,7 +6,7 @@ import base64
 
 import requests
 
-from ..config import GLM_OCR_API
+from .. import config
 from ..logging_config import get_logger
 from ..utils.retry import retry
 
@@ -46,7 +46,7 @@ def ocr_image(image_path: str, prompt: str = "OCR") -> str:
     }
 
     resp = requests.post(
-        GLM_OCR_API,
+        config.get("GLM_OCR_API", "http://127.0.0.1:8081/v1/chat/completions"),
         json=payload,
         headers={"Content-Type": "application/json"},
         timeout=180,

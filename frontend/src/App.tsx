@@ -10,6 +10,7 @@ import TemplateDetailPage from './pages/TemplateDetail';
 import Scan from './pages/Scan';
 import Vulnerabilities from './pages/Vulnerabilities';
 import Proxy from './pages/Proxy';
+import Settings from './pages/Settings';
 import AssetLibrary from './pages/AssetLibrary';
 import AssetDetailPage from './pages/AssetDetail';
 
@@ -28,6 +29,7 @@ export default function App() {
             <Route path="/assets/:host/:port" element={<AssetDetailPage />} />
             <Route path="/vulnerabilities" element={<Vulnerabilities />} />
             <Route path="/proxy" element={<Proxy />} />
+            <Route path="/settings" element={<Settings />} />
           </Route>
         </Routes>
         <Toaster position="bottom-right" theme="dark" richColors />

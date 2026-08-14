@@ -271,3 +271,12 @@ export const startIcpEnrich = (data: {
     method: 'POST',
     body: JSON.stringify(data),
   });
+
+// Settings（设置页固定表单）
+export const getSettingsMeta = () => fetchJSON<import('../types').SettingsMetaResponse>('/settings/meta');
+export const getSettings = () => fetchJSON<import('../types').SettingsValuesResponse>('/settings');
+export const saveSettings = (values: Record<string, string>) =>
+  fetchJSON<{ message: string; updated: number }>('/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ values }),
+  });

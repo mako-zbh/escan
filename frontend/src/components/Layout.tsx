@@ -5,6 +5,7 @@ import {
   Radar,
   ShieldAlert,
   Network,
+  Settings2,
   Database,
   LogOut,
   ShieldHalf,
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
   { to: '/scan', label: '扫描任务', icon: Radar, end: false },
   { to: '/vulnerabilities', label: '漏洞概览', icon: ShieldAlert, end: false },
   { to: '/proxy', label: '代理池', icon: Network, end: false },
+  { to: '/settings', label: '设置', icon: Settings2, end: false },
 ];
 
 export default function Layout() {

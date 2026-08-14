@@ -3,7 +3,7 @@
 import os
 import re
 import shutil
-from ..config import NUCLEI_PATH
+from .. import config
 from ..logging_config import get_logger
 
 
@@ -104,8 +104,9 @@ def find_nuclei() -> str:
     """
     import sys
 
-    if NUCLEI_PATH:
-        path = NUCLEI_PATH
+    nuclei_path = config.get("NUCLEI_PATH")
+    if nuclei_path:
+        path = nuclei_path
         if sys.platform == "win32" and not path.lower().endswith(".exe"):
             if os.path.isfile(path + ".exe"):
                 path += ".exe"

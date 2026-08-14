@@ -10,13 +10,7 @@ import requests
 import yaml as _yaml
 
 from .. import config
-from ..config import (
-    DEEPSEEK_API,
-    DEEPSEEK_API_KEY,
-    DEEPSEEK_MODEL,
-    POC_DIR,
-    AGENT_CONCURRENCY,
-)
+from .. import config
 from ..logging_config import get_logger
 from ..utils.retry import retry
 from ..utils.proxy import get_proxy, proxy_guard
@@ -72,11 +66,12 @@ def parse_markdown(md_content: str) -> dict:
 @retry(max_retries=3, base_delay=2.0, max_delay=30.0)
 def call_deepseek(messages: list[dict]) -> str:
     """调用 DeepSeek API 生成 YAML 模板。"""
-    if not DEEPSEEK_API_KEY:
+    api_key = config.get("DEEPSEEK_API_KEY")
+    if not api_key:
         raise RuntimeError("请设置 DEEPSEEK_API_KEY 环境变量")
 
     payload = {
-        "model": DEEPSEEK_MODEL,
+        "model": config.get("DEEPSEEK_MODEL", "deepseek-v4-flash"),
         "messages": messages,
         "temperature": 0.3,
         "max_tokens": 8192,
@@ -86,10 +81,10 @@ def call_deepseek(messages: list[dict]) -> str:
     proxies = get_proxy(config.getbool("PROXY_ENABLED_DEEPSEEK"))
     with proxy_guard(proxies):
         resp = requests.post(
-            DEEPSEEK_API,
+            config.get("DEEPSEEK_API", "https://api.deepseek.com/v1/chat/completions"),
             json=payload,
             headers={
-                "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+                "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
             },
             timeout=180,
@@ -265,7 +260,7 @@ def _inject_fingerprint(yaml_content: str, fingerprint: str) -> str:
 
 def convert_one(
     md_path: str,
-    output_dir: str = POC_DIR,
+    output_dir: str | None = None,
     skip_existing: bool = True,
     dedup_index: DedupIndex | None = None,
 ) -> dict:
@@ -281,6 +276,8 @@ def convert_one(
         {"file": md_path, "output": yaml_path, "success": bool,
          "skipped": bool, "matched": str, "level": str, "error": str}
     """
+    if output_dir is None:
+        output_dir = str(config.ROOT_DIR / "nuclei-poc")
     result = {
         "file": md_path, "output": "", "success": False,
         "skipped": False, "matched": "", "level": "", "error": "",
@@ -314,7 +311,7 @@ def convert_one(
             elif match["level"] == 4:
                 logger.warning("标题相似 (L4): %s → %s", basename, match["reason"])
 
-        use_vision = "chat" in DEEPSEEK_MODEL.lower()
+        use_vision = "chat" in config.get("DEEPSEEK_MODEL", "").lower()
         logger.info("转换: %s (模式: %s)", basename,
                      "vision" if use_vision else "OCR+text")
 
@@ -398,8 +395,8 @@ def convert_one(
 
 def convert_batch(
     input_dir: str,
-    output_dir: str = POC_DIR,
-    concurrency: int = AGENT_CONCURRENCY,
+    output_dir: str | None = None,
+    concurrency: int | None = None,
     skip_existing: bool = True,
     files: list[str] | None = None,
 ) -> list[dict]:
