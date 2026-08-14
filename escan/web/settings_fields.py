@@ -121,8 +121,19 @@ SETTINGS_FIELDS: list[dict] = [
      "default": "0", "group": "代理池"},
     {"key": "PROXY_ENABLED_DEEPSEEK", "label": "DeepSeek 走代理", "type": "switch",
      "default": "0", "group": "代理池"},
+
+    # ---------- 漏洞情报 ----------
+    {"key": "INTEL_GITHUB_TOKEN", "label": "GitHub Token（情报同步）", "type": "password",
+     "default": "", "group": "漏洞情报",
+     "description": "可选：提高 GitHub API 限额（无 token 60 次/小时）"},
+    {"key": "INTEL_MD_DIR", "label": "MD 归档目录", "type": "text",
+     "default": "intel-md", "group": "漏洞情报",
+     "description": "本地 MD 漏洞文章归档目录（相对项目根），自动发现新增文章并转换"},
+    {"key": "INTEL_CACHE_DIR", "label": "情报缓存目录", "type": "text",
+     "default": ".intel-cache", "group": "漏洞情报",
+     "description": "GitHub tarball 下载缓存目录（相对项目根）"},
 ]
 
-SETTINGS_GROUPS = ["搜索引擎", "AI 模型", "数据库", "ICP 查询", "认证", "运行", "代理池"]
+SETTINGS_GROUPS = ["搜索引擎", "AI 模型", "数据库", "ICP 查询", "认证", "运行", "代理池", "漏洞情报"]
 
 SETTINGS_KEYS = {f["key"] for f in SETTINGS_FIELDS}

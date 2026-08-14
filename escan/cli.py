@@ -386,6 +386,86 @@ def cmd_pipeline_search(args):
     print(f"结果: {len(assets)} 条资产 → {path}")
 
 
+def cmd_intel_sync(args):
+    """escan intel sync — 拉取外部来源 → 清洗 → 入库（增量 + 幂等）。"""
+    from .intel import clean as intel_clean
+    from .intel import store as intel_store
+    from .intel.sources import build_source, known_sources
+    from .agent.dedup import DedupIndex
+    from .database.connection import get_cursor
+    from .intel.models import STATUS_IMPORTED, STATUS_PENDING
+
+    setup_logging("escan")
+    sources = ([s.strip() for s in args.source.split(",") if s.strip()]
+               if args.source else known_sources())
+    if not sources:
+        print("没有可用的情报来源")
+        sys.exit(1)
+
+    opts = intel_clean.CleanOptions(auto_approve=args.auto_approve,
+                                    dry_run=args.dry_run)
+    index = DedupIndex(POC_DIR)
+    grand = {"imported": 0, "pending": 0, "duplicate": 0, "invalid": 0, "items": 0}
+
+    for name in sources:
+        adapter = build_source(name)
+        if adapter is None:
+            print(f"[{name}] 未注册，可用来源: {', '.join(known_sources())}")
+            continue
+
+        with get_cursor() as cur:
+            since = intel_store.get_intel_cursor(cur, name)
+            try:
+                items, next_cursor = adapter.fetch(since=since, limit=args.limit)
+            except Exception as e:
+                print(f"[{name}] 拉取失败: {e}")
+                continue
+
+            if not items:
+                print(f"[{name}] 无新增（游标: {since}）")
+                continue
+
+            results = intel_clean.clean_batch(items, index, opts, cursor=cur)
+            if next_cursor and not args.dry_run:
+                intel_store.set_intel_cursor(cur, name, next_cursor)
+
+        counts = {}
+        for r in results:
+            counts[r.status] = counts.get(r.status, 0) + 1
+            grand["items"] += 1
+            if r.status in (STATUS_IMPORTED, STATUS_PENDING):
+                grand[r.status] += 1
+            elif r.status in ("duplicate", "invalid", "rejected"):
+                grand[r.status] += 1
+        print(f"[{name}] 处理 {len(items)} 条: " +
+              ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+        for r in results:
+            if r.status in (STATUS_PENDING, "duplicate", "invalid"):
+                print(f"  - [{r.status}] {r.title or r.source_id[:60]} → {r.reason[:100]}")
+
+    print(f"\n合计: {grand['items']} 条（入库 {grand['imported']} / 待审 {grand['pending']} / "
+          f"重复 {grand['duplicate']} / 无效 {grand['invalid']}）"
+          + (" [dry-run 未落库]" if args.dry_run else ""))
+
+
+def cmd_intel_list(args):
+    """escan intel list — 查看情报条目/审阅队列。"""
+    from .database.connection import get_cursor
+    from .intel.store import list_intel_entries
+
+    setup_logging("escan")
+    with get_cursor() as cur:
+        if cur is None:
+            print("数据库不可用")
+            sys.exit(1)
+        rows, total = list_intel_entries(cur, status=args.status,
+                                         source=args.source, limit=args.limit)
+    print(f"共 {total} 条（status={args.status or '全部'} source={args.source or '全部'}）")
+    for r in rows:
+        print(f"#{r['id']} [{r['status']}] {r['source']}/{r['source_id'][:50]} "
+              f"→ {r['title'][:40]} tpl={r['template_id'] or '-'} {r['error'] or ''}")
+
+
 def main():
     def cmd_server(args):
         from .web.launcher import launch
@@ -485,6 +565,27 @@ def main():
     # --- server ---
     server_parser = sub.add_parser("server", help="启动 Web 服务（API + 前端）")
     server_parser.set_defaults(func=cmd_server)
+
+    # --- intel ---
+    intel_parser = sub.add_parser("intel", help="漏洞情报统一接入（多源同步 + 清洗）")
+    intel_sub = intel_parser.add_subparsers(dest="intel_cmd")
+
+    sync_parser = intel_sub.add_parser("sync", help="同步外部漏洞来源")
+    sync_parser.add_argument("--source", default="",
+                             help="来源名（逗号分隔），留空 = 全部已注册来源")
+    sync_parser.add_argument("--all", action="store_true",
+                             help="官方模板源放开全量（默认仅收自带 FOFA/Hunter 查询的模板）")
+    sync_parser.add_argument("--limit", type=int, default=None, help="每个来源最多处理条目数")
+    sync_parser.add_argument("--auto-approve", action="store_true",
+                             help="无查询的模板也入库（默认进 pending）")
+    sync_parser.add_argument("--dry-run", action="store_true", help="只清洗不入库")
+    sync_parser.set_defaults(func=cmd_intel_sync)
+
+    list_parser = intel_sub.add_parser("list", help="查看情报条目（审阅队列）")
+    list_parser.add_argument("--status", default="", help="过滤状态: pending/imported/duplicate/invalid/rejected")
+    list_parser.add_argument("--source", default="", help="过滤来源")
+    list_parser.add_argument("--limit", type=int, default=50, help="返回条数")
+    list_parser.set_defaults(func=cmd_intel_list)
 
     args = parser.parse_args()
     if hasattr(args, "func"):

@@ -3,6 +3,8 @@ output/
 logs/
 nuclei-poc/
 *.db
+.intel-cache/
+intel-md/
 
 # --- 密钥 & 本地配置 ---
 .env.local

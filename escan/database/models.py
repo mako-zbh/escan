@@ -391,6 +391,38 @@ DROP MATERIALIZED VIEW IF EXISTS mv_template_effectiveness;
 DROP MATERIALIZED VIEW IF EXISTS mv_cross_template_urls;
 """),
 
+(11, "Intel ingestion: intel_entries + intel_sync_state", """
+-- 漏洞情报统一接入记账：每条来源条目一行，(source, source_id) 唯一，
+-- 支撑增量同步（raw_hash 比对）、幂等重跑与人工审阅队列。
+CREATE TABLE IF NOT EXISTS intel_entries (
+  id SERIAL PRIMARY KEY,
+  source TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  raw_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  title TEXT,
+  cve TEXT,
+  fingerprint TEXT,
+  fofa_query TEXT,
+  category TEXT,
+  severity TEXT,
+  template_id TEXT,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  imported_at TIMESTAMPTZ,
+  UNIQUE (source, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_intel_status ON intel_entries(status);
+CREATE INDEX IF NOT EXISTS idx_intel_source ON intel_entries(source);
+
+-- 各来源的增量游标（如 GitHub 最新 commit sha）
+CREATE TABLE IF NOT EXISTS intel_sync_state (
+  source TEXT PRIMARY KEY,
+  cursor TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+"""),
+
 ]
 
 
