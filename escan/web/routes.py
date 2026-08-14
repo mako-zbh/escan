@@ -17,6 +17,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
+from .. import config  # 运行时配置（并发上限等热生效读取）
 from ..config import POC_DIR
 from ..database.connection import get_cursor
 from ..database.dao import (
@@ -71,6 +72,33 @@ logger = get_logger("web.routes")
 # 后台扫描管理
 _scan_threads: dict[str, threading.Thread] = {}
 _scan_stop_events: dict[str, threading.Event] = {}
+# 线程种类登记（并发上限用）：task_id → "scan"（nuclei 扫描）| "intel"（ICP 补全/情报同步）
+_thread_kinds: dict[str, str] = {}
+
+
+def _alive_count(kind: str) -> int:
+    """统计指定种类的存活后台线程数，顺带清理死线程登记。"""
+    dead = [tid for tid, t in _scan_threads.items() if not t.is_alive()]
+    for tid in dead:
+        _scan_threads.pop(tid, None)
+        _scan_stop_events.pop(tid, None)
+        _thread_kinds.pop(tid, None)
+    return sum(
+        1 for tid, k in _thread_kinds.items()
+        if k == kind and _scan_threads.get(tid) is not None
+        and _scan_threads[tid].is_alive()
+    )
+
+
+def _check_concurrency(kind: str) -> None:
+    """超并发上限 → 429 拒绝（不做排队：队列引入等待语义，复杂度高收益低）。"""
+    limit_key = "SCAN_MAX_CONCURRENT" if kind == "scan" else "INTEL_MAX_CONCURRENT"
+    limit = config.getint(limit_key, "2" if kind == "scan" else "1")
+    running = _alive_count(kind)
+    if running >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"并发任务已达上限（{running} 个运行中），请停止后再试")
 
 # 登录失败限流（防暴力破解）：client_ip → (失败次数, 窗口起始单调时间)
 _login_failures: dict[str, tuple[int, float]] = {}
@@ -670,6 +698,7 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
     finally:
         _scan_stop_events.pop(task_id, None)
         _scan_threads.pop(task_id, None)
+        _thread_kinds.pop(task_id, None)
 
 
 @router.post("/scans", response_model=ScanTriggerResponse, status_code=200, tags=["Scans"])
@@ -703,6 +732,9 @@ def trigger_scan(body: ScanTriggerRequest):
     if region and any(c in region for c in '"\'&|()='):
         raise HTTPException(status_code=400, detail="region 含非法字符")
 
+    # 并发上限：拒绝连点导致的 N 个并发 nuclei 进程
+    _check_concurrency("scan")
+
     task_id = None
     with get_cursor() as cur:
         if cur is None:
@@ -715,6 +747,7 @@ def trigger_scan(body: ScanTriggerRequest):
             args=(task_id, scan_type, poc, engine, None, region, body.size),
             daemon=True,
         )
+        _thread_kinds[task_id] = "scan"
         _scan_threads[task_id] = t
         t.start()
         logger.info("启动后台扫描: %s type=%s poc=%s engine=%s region=%s size=%s",
@@ -925,6 +958,7 @@ def delete_scan_task(task_id: str):
             stop_event.set()
         _scan_threads.pop(task_id, None)
         _scan_stop_events.pop(task_id, None)
+        _thread_kinds.pop(task_id, None)
 
     with get_cursor() as cur:
         if cur is None:
@@ -1110,10 +1144,12 @@ def _start_icp_enrich_thread(task_id: str, only_missing: bool, vuln_only: bool,
         finally:
             _scan_stop_events.pop(task_id, None)
             _scan_threads.pop(task_id, None)
+            _thread_kinds.pop(task_id, None)
             sse_manager.close_task_sync(task_id)
             sse_manager.close_task_sync(f"{task_id}:logs")
 
     t = threading.Thread(target=_run, daemon=True)
+    _thread_kinds[task_id] = "intel"
     _scan_threads[task_id] = t
     t.start()
 
@@ -1123,6 +1159,8 @@ def trigger_icp_enrich(body: IcpEnrichRequest):
     """启动资产库 ICP 补全任务（后台执行，进度走 /api/scans/{task_id} 系列）。"""
     if body.limit is not None and not (1 <= body.limit <= 50000):
         raise HTTPException(status_code=400, detail="limit 需在 1-50000 之间")
+
+    _check_concurrency("intel")
 
     with get_cursor() as cur:
         if cur is None:
@@ -1196,10 +1234,12 @@ def _start_intel_sync_thread(task_id: str, body: IntelSyncRequest) -> None:
         finally:
             _scan_stop_events.pop(task_id, None)
             _scan_threads.pop(task_id, None)
+            _thread_kinds.pop(task_id, None)
             sse_manager.close_task_sync(task_id)
             sse_manager.close_task_sync(f"{task_id}:logs")
 
     t = threading.Thread(target=_run, daemon=True)
+    _thread_kinds[task_id] = "intel"
     _scan_threads[task_id] = t
     t.start()
 
@@ -1238,6 +1278,7 @@ def trigger_intel_sync(body: IntelSyncRequest):
     """启动情报同步（后台执行，进度走 /api/intel/sync/{task_id}）。"""
     if body.limit is not None and not (1 <= body.limit <= 5000):
         raise HTTPException(status_code=400, detail="limit 需在 1-5000 之间")
+    _check_concurrency("intel")
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")

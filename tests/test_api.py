@@ -135,3 +135,82 @@ class TestResumeRace:
         resp = client.post("/api/scans/no-such-task/resume",
                            headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 404
+
+
+class _FakeAliveThread:
+    def is_alive(self):
+        return True
+
+
+class TestConcurrencyLimits:
+    """并发上限：超限 429 拒绝，未超限放行（防连点 N 个 nuclei 进程）。"""
+
+    def _fill(self, monkeypatch, kind: str, n: int, routes):
+        for i in range(n):
+            tid = f"f{i:08d}-0000-0000-0000-000000000000"
+            monkeypatch.setitem(routes._scan_threads, tid, _FakeAliveThread())
+            monkeypatch.setitem(routes._thread_kinds, tid, kind)
+
+    def test_scan_over_limit_429(self, client, monkeypatch):
+        from escan.web import routes
+        self._fill(monkeypatch, "scan", 2, routes)  # 默认上限 2
+        token = _login(client)
+        resp = client.post("/api/scans", json={"type": "categorized", "engine": "fofa"},
+                           headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 429
+        assert "上限" in resp.json()["detail"]
+
+    def test_scan_under_limit_allowed(self, client, monkeypatch):
+        from escan.web import routes
+        # 隔离副作用：不真建任务、不真启动扫描线程（本地有 DB 时也不污染）
+        monkeypatch.setattr(routes, "create_scan_task",
+                            lambda cur, task_type, engine, output_dir: "test-task")
+        monkeypatch.setattr(routes, "_run_scan_bg", lambda *a, **kw: None)
+        token = _login(client)
+        resp = client.post("/api/scans", json={"type": "categorized", "engine": "fofa"},
+                           headers={"Authorization": f"Bearer {token}"})
+        # 无 DB → 503（并发检查已通过）；有 DB → 200
+        assert resp.status_code in (200, 503)
+
+    def test_intel_sync_over_limit_429(self, client, monkeypatch):
+        from escan.web import routes
+        self._fill(monkeypatch, "intel", 1, routes)  # 默认上限 1
+        token = _login(client)
+        resp = client.post("/api/intel/sync", json={"source": "md-dir"},
+                           headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 429
+
+    def test_icp_enrich_over_limit_429(self, client, monkeypatch):
+        from escan.web import routes
+        self._fill(monkeypatch, "intel", 1, routes)
+        token = _login(client)
+        resp = client.post("/api/icp/enrich", json={"only_missing": True, "vuln_only": True},
+                           headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 429
+
+    def test_dead_threads_not_counted(self, client, monkeypatch):
+        from escan.web import routes
+
+        class DeadThread:
+            def is_alive(self):
+                return False
+
+        monkeypatch.setitem(routes._scan_threads,
+                            "d0000000-0000-0000-0000-000000000000", DeadThread())
+        monkeypatch.setitem(routes._thread_kinds,
+                            "d0000000-0000-0000-0000-000000000000", "scan")
+        monkeypatch.setattr(routes, "create_scan_task",
+                            lambda cur, task_type, engine, output_dir: "test-task")
+        monkeypatch.setattr(routes, "_run_scan_bg", lambda *a, **kw: None)
+        token = _login(client)
+        resp = client.post("/api/scans", json={"type": "categorized", "engine": "fofa"},
+                           headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code in (200, 503)
+
+    def test_settings_meta_has_concurrency_keys(self, client):
+        token = _login(client)
+        resp = client.get("/api/settings/meta",
+                          headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200
+        keys = {f["key"] for f in resp.json()["fields"]}
+        assert {"SCAN_MAX_CONCURRENT", "INTEL_MAX_CONCURRENT"} <= keys

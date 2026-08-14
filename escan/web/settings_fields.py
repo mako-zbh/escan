@@ -100,6 +100,12 @@ SETTINGS_FIELDS: list[dict] = [
     {"key": "HOST", "label": "监听地址", "type": "text",
      "default": "127.0.0.1", "group": "运行", "readonly": True,
      "description": "本地服务固定回环监听，仅本机可访问"},
+    {"key": "SCAN_MAX_CONCURRENT", "label": "扫描并发上限", "type": "number",
+     "default": "2", "group": "运行",
+     "description": "Web 同时运行的 nuclei 扫描任务数上限，超限返回 429"},
+    {"key": "INTEL_MAX_CONCURRENT", "label": "情报/ICP 并发上限", "type": "number",
+     "default": "1", "group": "运行",
+     "description": "ICP 补全与情报同步任务的并发上限，超限返回 429"},
 
     # ---------- 代理池 ----------
     {"key": "PROXY_FILE", "label": "代理列表文件", "type": "text",
