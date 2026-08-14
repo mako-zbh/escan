@@ -800,8 +800,18 @@ async def scan_logs_stream(task_id: str, token: str | None = Query(default=None)
     )
 
 
+def _require_valid_task_id(task_id: str) -> None:
+    """task_id 非法（非 UUID）→ 404，避免 psycopg2 uuid 转换 500。"""
+    import uuid as _uuid
+    try:
+        _uuid.UUID(task_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="task not found") from None
+
+
 @router.post("/scans/{task_id}/stop", tags=["Scans"])
 def stop_scan(task_id: str):
+    _require_valid_task_id(task_id)
     stop_event = _scan_stop_events.get(task_id)
 
     if stop_event is not None:
@@ -836,6 +846,14 @@ def stop_scan(task_id: str):
 @router.post("/scans/{task_id}/resume", tags=["Scans"])
 def resume_scan(task_id: str):
     from pathlib import Path
+
+    _require_valid_task_id(task_id)
+    # 停止后旧线程可能仍在收尾（写结果文件/checkpoint）；
+    # 线程未退出前禁止续跑，避免对同一 output_dir 双写
+    live = _scan_threads.get(task_id)
+    if live is not None and live.is_alive():
+        raise HTTPException(status_code=400,
+                            detail="任务线程尚未退出，请稍候再继续")
 
     with get_cursor() as cur:
         if cur is None:

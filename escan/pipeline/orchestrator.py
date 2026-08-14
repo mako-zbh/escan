@@ -19,7 +19,12 @@ from .. import config  # 运行时配置读取（config.getint 等，勿用快�
 from ..config import OUTPUT_DIR
 from ..logging_config import get_logger
 from ..utils.files import timestamp_dir
-from ..utils.network import extract_host_port, extract_tags_from_yaml, is_ipv4
+from ..utils.network import (
+    extract_host_port,
+    extract_tags_from_yaml,
+    extract_yaml_id,
+    is_ipv4,
+)
 from .cache import (
     get_cached_assets,
     get_scan_stats,
@@ -219,7 +224,6 @@ def _collect_categorized_assets(
     from ..database.connection import get_cursor
     from ..database.dao import insert_discovered_assets as db_insert_assets
     from ..database.dao import upsert_poc_template
-    from ..utils.network import extract_yaml_id
 
     query_fn = _resolve_query_fn(engine)
     cat_dir = out_dir / "categorized"
@@ -392,15 +396,37 @@ def run_categorized_step1(poc_path: str, out_dir: Path, engine: str = "fofa",
     return sum(len(v) for v in categorized.values())
 
 
+def _build_id_map(poc_path: str) -> dict[str, str]:
+    """filename(stem) → 模板真实 YAML id（无 id 回退文件名）。
+
+    解决模板 ID 双轨制：poc_templates/scan_results/host_results/icp_results
+    全部以真实 id 记账，输出目录内的临时文件仍用文件名。
+    """
+    id_map: dict[str, str] = {}
+    poc_abs = os.path.abspath(poc_path)
+    try:
+        if os.path.isfile(poc_abs):
+            files = [poc_abs]
+        else:
+            files = [os.path.join(poc_abs, f) for f in os.listdir(poc_abs)
+                     if f.endswith((".yaml", ".yml"))]
+    except OSError:
+        return id_map
+    for filepath in files:
+        stem = os.path.splitext(os.path.basename(filepath))[0]
+        id_map[stem] = extract_yaml_id(filepath) or stem
+    return id_map
+
+
 def run_categorized_step2(poc_path: str, out_dir: Path,
                           task_id: str | None = None, skip_existing: bool = False,
                           stop_event: threading.Event | None = None,
-                          filter_str: str = "") -> int:
+                          filter_str: str = "",
+                          id_map: dict[str, str] | None = None) -> int:
     """分类 Step 2：每个模板只扫描其专属资产，结果合并输出。"""
     from ..database.connection import get_cursor
     from ..database.dao import insert_scan_results as db_insert_results
     from ..database.dao import upsert_poc_template
-    from ..utils.network import extract_yaml_id
 
     cat_dir = out_dir / "categorized"
     if not cat_dir.is_dir():
@@ -418,11 +444,9 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
             if f.endswith((".yaml", ".yml")):
                 templates[os.path.splitext(f)[0]] = os.path.join(poc_abs, f)
 
-    # 构建 filename → real YAML id 映射
-    id_map: dict[str, str] = {}
-    for name, tpath in templates.items():
-        real_id = extract_yaml_id(tpath) or name
-        id_map[name] = real_id
+    # filename → real YAML id 映射（未传入时从 poc 目录构建）
+    if id_map is None:
+        id_map = _build_id_map(poc_path)
 
     total_hits = 0
     all_lines: list[str] = []
@@ -529,10 +553,15 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
                 stop_event=stop_event,
             )
             if rc == 130:
-                # 被用户停止：标记并向上抛出，由 run_categorized 统一收尾
+                # 被用户停止：丢弃当前模板的部分结果（恢复时重扫），
+                # 标记并向上抛出，由 run_categorized 统一收尾
+                result_file.unlink(missing_ok=True)
                 raise StopScanException("用户停止扫描")
             if rc != 0:
-                logger.warning("  [%s] nuclei 退出码 %d", name, rc)
+                # nuclei 失败/崩溃时结果文件是半成品，不能当权威结果，
+                # 否则恢复模式见文件即跳过 → 该模板永远只有部分漏洞
+                logger.warning("  [%s] nuclei 退出码 %d，丢弃部分结果", name, rc)
+                result_file.unlink(missing_ok=True)
         except StopScanException:
             # 停止信号必须冒泡到 run_categorized，不能被下面的 Exception 兜底
             raise
@@ -542,6 +571,7 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
             continue
         except Exception as e:
             logger.error("  [%s] nuclei 执行异常: %s", name, e)
+            result_file.unlink(missing_ok=True)
             coverage[name] = {"was_scanned": False, "hits_found": 0}
             continue
 
@@ -594,7 +624,8 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
 
 
 def run_categorized_step3(out_dir: Path, task_id: str | None = None,
-                          skip_existing: bool = False) -> int:
+                          skip_existing: bool = False,
+                          id_map: dict[str, str] | None = None) -> int:
     """分类 Step 3：从每个模板的 nuclei 结果提取 host，保留模板标签（即时写入）。"""
     from ..database.connection import get_cursor
     from ..database.dao import insert_host_results as db_insert_hosts
@@ -651,7 +682,9 @@ def run_categorized_step3(out_dir: Path, task_id: str | None = None,
         if task_id and hosts:
             with get_cursor() as cur:
                 if cur is not None:
-                    db_insert_hosts(cur, task_id, template_name, list(hosts))
+                    real_id = (id_map or {}).get(template_name, template_name)
+                    db_insert_hosts(cur, task_id, template_name, list(hosts),
+                                    template_id=real_id)
 
     # 汇总 targets.txt（兼容）
     targets_out = out_dir / "targets.txt"
@@ -673,8 +706,9 @@ def run_categorized_step3(out_dir: Path, task_id: str | None = None,
         with get_cursor() as cur:
             if cur is not None:
                 for name in template_hosts:
-                    _upsert_tpl(cur, {"id": name, "name": name})
-                    upsert_template_coverage(cur, task_id, name, {
+                    real_id = (id_map or {}).get(name, name)
+                    _upsert_tpl(cur, {"id": real_id, "name": real_id})
+                    upsert_template_coverage(cur, task_id, real_id, {
                         "hosts_extracted": len(template_hosts[name]),
                     })
 
@@ -684,7 +718,8 @@ def run_categorized_step3(out_dir: Path, task_id: str | None = None,
 def run_categorized_step4(out_dir: Path, task_id: str | None = None,
                           skip_existing: bool = False,
                           processed_templates: set | None = None,
-                          stop_event: threading.Event | None = None) -> int:
+                          stop_event: threading.Event | None = None,
+                          id_map: dict[str, str] | None = None) -> int:
     """分类 Step 4：从 nuclei_results.txt 按模板名分组提取 host，分别 ICP 查询。"""
     from ..database.connection import get_cursor
     from ..database.dao import insert_icp_results as db_insert_icp
@@ -828,7 +863,8 @@ def run_categorized_step4(out_dir: Path, task_id: str | None = None,
                         """, (task_id, hosts_for_map))
                         asset_map = {row[0]: row[1] for row in cur.fetchall()}
 
-                    db_insert_icp(cur, task_id, all_results, template_name, asset_map)
+                    real_id = (id_map or {}).get(template_name, template_name)
+                    db_insert_icp(cur, task_id, all_results, real_id, asset_map)
 
                     # 计算 ICP 统计指标
                     ips_with_data = 0
@@ -851,8 +887,8 @@ def run_categorized_step4(out_dir: Path, task_id: str | None = None,
 
                     from ..database.dao import upsert_poc_template as _upsert_tpl
                     from ..database.dao import upsert_template_icp_stats
-                    _upsert_tpl(cur, {"id": template_name, "name": template_name})
-                    upsert_template_icp_stats(cur, task_id, template_name, {
+                    _upsert_tpl(cur, {"id": real_id, "name": real_id})
+                    upsert_template_icp_stats(cur, task_id, real_id, {
                         "ips_queried": len(ips),
                         "ips_with_data": ips_with_data,
                         "domains_found": domains_found,
@@ -1087,10 +1123,12 @@ def _run_steps_234(
         if step2_start_note:
             start_msg = f"{start_msg} — {step2_start_note}"
         _log_scan_event(task_id, 2, "INFO", start_msg)
+        id_map = _build_id_map(poc_path)
         vuln_count = run_categorized_step2(poc_path, out_dir, task_id,
                                            skip_existing=is_resume,
                                            stop_event=stop_event,
-                                           filter_str=filter_str)
+                                           filter_str=filter_str,
+                                           id_map=id_map)
         mark_step_completed(out_dir, ckpt_tid, 2)
         logger.info("Step 2 完成: 共发现 %d 个漏洞", vuln_count)
         if track_task:
@@ -1113,7 +1151,8 @@ def _run_steps_234(
         _log_scan_event(task_id, 3, "INFO", "开始提取 Host/IP")
         # step3 的 task_id：incremental 原传 None，此处保持一致
         step3_tid = task_id if track_task else None
-        host_count = run_categorized_step3(out_dir, step3_tid, skip_existing=is_resume)
+        host_count = run_categorized_step3(out_dir, step3_tid,
+                                           skip_existing=is_resume, id_map=id_map)
         mark_step_completed(out_dir, ckpt_tid, 3)
         logger.info("Step 3 完成: 提取 %d 个 host", host_count)
         if track_task:
@@ -1139,7 +1178,8 @@ def _run_steps_234(
         ip_count = run_categorized_step4(out_dir, task_id,
                                          skip_existing=is_resume,
                                          processed_templates=processed,
-                                         stop_event=stop_event)
+                                         stop_event=stop_event,
+                                         id_map=id_map)
         mark_step_completed(out_dir, ckpt_tid, 4)
         logger.info("Step 4 完成: 查询 %d 个 IP", ip_count)
         if track_task:

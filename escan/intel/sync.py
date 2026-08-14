@@ -67,7 +67,21 @@ def run_sync(
                 log("INFO", f"[{name}] 无新增（游标: {since}）")
                 continue
 
-            results = intel_clean.clean_batch(items, index, opts, cursor=cur)
+            # 逐条清洗 + 逐条提交：AI 转换可能单条耗时数分钟，
+            # 避免长时间持有连接（idle-in-transaction / 连接占用）
+            results = []
+            if cur is None:
+                results = intel_clean.clean_batch(items, index, opts, cursor=None)
+            else:
+                for item in items:
+                    if stop_event is not None and stop_event.is_set():
+                        break
+                    results.append(intel_clean.clean_batch(
+                        [item], index, opts, cursor=cur)[0])
+                    try:
+                        cur.connection.commit()
+                    except Exception:
+                        pass
             if next_cursor and not dry_run:
                 intel_store.set_intel_cursor(cur, name, next_cursor)
 
