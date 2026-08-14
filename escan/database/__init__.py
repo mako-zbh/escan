@@ -21,7 +21,6 @@ from .dao import (
     load_checkpoint_from_db,
     upsert_template_coverage,
     upsert_template_icp_stats,
-    refresh_materialized_views,
     get_db_stats,
     insert_scan_log,
     get_scan_logs,

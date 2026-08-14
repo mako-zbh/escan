@@ -641,16 +641,7 @@ def delete_scan_task(cursor, task_id: str) -> dict:
 
 
 # === materialized views ===
-
-def refresh_materialized_views(cursor) -> None:
-    """刷新所有物化视图。"""
-    if cursor is None:
-        return
-    for mv in ("mv_task_summary", "mv_template_effectiveness", "mv_cross_template_urls"):
-        cursor.execute(f"REFRESH MATERIALIZED VIEW {mv}")
-
-
-# === host_results ===
+# 三个物化视图已在迁移 v10 删除（无消费方且连接爆炸），此处不再刷新。
 
 def get_db_stats(cursor) -> dict:
     """获取数据库统计概览。"""

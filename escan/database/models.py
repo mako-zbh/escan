@@ -381,6 +381,16 @@ CREATE INDEX IF NOT EXISTS idx_asset_lib_fingerprints ON asset_library USING gin
 CREATE INDEX IF NOT EXISTS idx_asset_lib_vulns ON asset_library(vuln_count DESC);
 """),
 
+(10, "Drop unused materialized views (join explosion on large tables)", """
+-- mv_task_summary 等三个物化视图无任何查询消费（仅被维护循环刷新），
+-- 其六表 LEFT JOIN + COUNT(DISTINCT) 在资产量大时产生指数级中间结果，
+-- 导致 REFRESH 失控（数分钟 CPU + 巨量临时文件，曾触发磁盘占满）。
+-- 数据聚合已由 get_db_stats / asset_library 直接查询承担，故删除。
+DROP MATERIALIZED VIEW IF EXISTS mv_task_summary;
+DROP MATERIALIZED VIEW IF EXISTS mv_template_effectiveness;
+DROP MATERIALIZED VIEW IF EXISTS mv_cross_template_urls;
+"""),
+
 ]
 
 
