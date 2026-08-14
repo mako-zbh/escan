@@ -252,3 +252,77 @@ export interface SSELogEvent {
   message: string;
   created_at: string | null;
 }
+
+// 资产库
+export interface AssetItem {
+  host: string;
+  port: number;
+  scheme: string;
+  title: string | null;
+  fingerprints: string[];
+  category: string | null;
+  engines: string[];
+  icp_number: string | null;
+  icp_company: string | null;
+  icp_province: string | null;
+  icp_nature: string | null;
+  template_count: number;
+  url_count: number;
+  task_count: number;
+  vuln_count: number;
+  severity_max: string | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+}
+
+export interface AssetListResponse {
+  items: AssetItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface AssetBucket {
+  [key: string]: unknown;
+  count: number;
+}
+
+export interface AssetStatsResponse {
+  total: number;
+  with_icp: number;
+  with_vuln: number;
+  category_count: number;
+  province_count: number;
+  by_category: Array<{ category: string; count: number; with_icp: number }>;
+  top_provinces: Array<{ province: string; count: number }>;
+  top_fingerprints: Array<{ fingerprint: string; count: number }>;
+  top_companies: Array<{ company: string; count: number }>;
+  severity_dist: Record<string, number>;
+  engine_dist: Record<string, number>;
+}
+
+export interface AssetDetail {
+  host: string;
+  port: number;
+  scheme: string;
+  title: string | null;
+  fingerprints: string[];
+  category: string | null;
+  engines: string[];
+  icp_number: string | null;
+  icp_company: string | null;
+  icp_province: string | null;
+  icp_nature: string | null;
+  template_count: number;
+  url_count: number;
+  task_count: number;
+  vuln_count: number;
+  severity_max: string | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  urls: Array<{ url: string; title: string | null; template_id: string; engine: string | null; discovered_at: string | null }>;
+  fingerprint_rows: Array<{ fingerprint: string; category: string | null; count: number }>;
+  icp_rows: Array<{ ip: string | null; domain: string | null; icp_number: string | null; source: string | null; province: string | null; company: string | null; nature: string | null }>;
+  vulns: Array<{ url: string; severity: string | null; template_name: string | null; scanned_at: string | null }>;
+  tasks: Array<{ task_id: string; task_type: string; status: string; started_at: string | null; completed_at: string | null }>;
+}

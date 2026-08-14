@@ -5,6 +5,7 @@ import {
   Radar,
   ShieldAlert,
   Network,
+  Database,
   LogOut,
   ShieldHalf,
 } from 'lucide-react';
@@ -13,6 +14,7 @@ import { cn } from '@/lib/utils';
 
 const NAV_ITEMS = [
   { to: '/', label: '仪表盘', icon: LayoutDashboard, end: true },
+  { to: '/assets', label: '资产库', icon: Database, end: false },
   { to: '/templates', label: '模板库', icon: Library, end: false },
   { to: '/scan', label: '扫描任务', icon: Radar, end: false },
   { to: '/vulnerabilities', label: '漏洞概览', icon: ShieldAlert, end: false },

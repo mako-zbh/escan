@@ -14,7 +14,10 @@ from __future__ import annotations
 
 from ..logging_config import get_logger
 from .connection import get_cursor
-from .dao import clean_expired_cache, prune_old_scan_logs, refresh_materialized_views
+from .dao import (
+    clean_expired_cache, prune_old_scan_logs, refresh_materialized_views,
+    refresh_asset_library,
+)
 
 logger = get_logger("database.maintenance")
 
@@ -26,9 +29,11 @@ def run_maintenance(retain_log_days: int = 30) -> dict:
         retain_log_days: scan_logs 保留天数（默认 30）
 
     Returns:
-        {"expired_cache": N, "old_logs": N, "materialized_views": bool}
+        {"expired_cache": N, "old_logs": N, "materialized_views": bool,
+         "asset_library": N}
     """
-    result = {"expired_cache": 0, "old_logs": 0, "materialized_views": False}
+    result = {"expired_cache": 0, "old_logs": 0,
+              "materialized_views": False, "asset_library": 0}
     try:
         with get_cursor() as cur:
             if cur is None:
@@ -37,12 +42,13 @@ def run_maintenance(retain_log_days: int = 30) -> dict:
             result["old_logs"] = prune_old_scan_logs(cur, retain_log_days)
             refresh_materialized_views(cur)
             result["materialized_views"] = True
+            result["asset_library"] = refresh_asset_library(cur)
     except Exception as e:
         logger.warning("数据治理执行失败（不阻断服务）: %s", e, exc_info=True)
         return result
 
     logger.info(
-        "数据治理完成: 清理缓存 %d 条, 清理日志 %d 条, 物化视图已刷新",
-        result["expired_cache"], result["old_logs"],
+        "数据治理完成: 清理缓存 %d 条, 清理日志 %d 条, 物化视图已刷新, 资产库 %d 条",
+        result["expired_cache"], result["old_logs"], result["asset_library"],
     )
     return result

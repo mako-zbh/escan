@@ -344,6 +344,43 @@ CREATE INDEX IF NOT EXISTS idx_results_task_scanned
     ON scan_results(task_id, scanned_at DESC);
 """),
 
+(9, "Asset library classification (category / icp_province / asset_library)", """
+-- 模板系统类型（由 info.tags 指纹按规则自动分类，可人工 UPDATE 修正）
+ALTER TABLE poc_templates ADD COLUMN IF NOT EXISTS category TEXT;
+CREATE INDEX IF NOT EXISTS idx_poc_category ON poc_templates(category);
+
+-- ICP 省份（由 icp_number 首字符推导）
+ALTER TABLE icp_results ADD COLUMN IF NOT EXISTS icp_province TEXT;
+CREATE INDEX IF NOT EXISTS idx_icp_province ON icp_results(icp_province);
+
+-- 资产库：服务级资产（host+port+scheme），跨任务聚合 + 分类维度
+CREATE TABLE IF NOT EXISTS asset_library (
+    host            TEXT NOT NULL,
+    port            INTEGER NOT NULL,
+    scheme          TEXT NOT NULL DEFAULT 'http',
+    title           TEXT,
+    fingerprints    TEXT[] NOT NULL DEFAULT '{}',
+    category        TEXT,
+    engines         TEXT[] NOT NULL DEFAULT '{}',
+    icp_number      TEXT,
+    icp_company     TEXT,
+    icp_province    TEXT,
+    icp_nature      TEXT,
+    template_count  INTEGER NOT NULL DEFAULT 0,
+    url_count       INTEGER NOT NULL DEFAULT 0,
+    task_count      INTEGER NOT NULL DEFAULT 0,
+    vuln_count      INTEGER NOT NULL DEFAULT 0,
+    severity_max    TEXT,
+    first_seen_at   TIMESTAMPTZ,
+    last_seen_at    TIMESTAMPTZ,
+    PRIMARY KEY (host, port, scheme)
+);
+CREATE INDEX IF NOT EXISTS idx_asset_lib_category ON asset_library(category);
+CREATE INDEX IF NOT EXISTS idx_asset_lib_province ON asset_library(icp_province);
+CREATE INDEX IF NOT EXISTS idx_asset_lib_fingerprints ON asset_library USING gin(fingerprints);
+CREATE INDEX IF NOT EXISTS idx_asset_lib_vulns ON asset_library(vuln_count DESC);
+"""),
+
 ]
 
 

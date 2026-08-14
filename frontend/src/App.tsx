@@ -10,6 +10,8 @@ import TemplateDetailPage from './pages/TemplateDetail';
 import Scan from './pages/Scan';
 import Vulnerabilities from './pages/Vulnerabilities';
 import Proxy from './pages/Proxy';
+import AssetLibrary from './pages/AssetLibrary';
+import AssetDetailPage from './pages/AssetDetail';
 
 export default function App() {
   return (
@@ -22,6 +24,8 @@ export default function App() {
             <Route path="/templates" element={<Templates />} />
             <Route path="/templates/:id" element={<TemplateDetailPage />} />
             <Route path="/scan" element={<Scan />} />
+            <Route path="/assets" element={<AssetLibrary />} />
+            <Route path="/assets/:host/:port" element={<AssetDetailPage />} />
             <Route path="/vulnerabilities" element={<Vulnerabilities />} />
             <Route path="/proxy" element={<Proxy />} />
           </Route>

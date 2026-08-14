@@ -71,13 +71,22 @@ def _parse_miit_results(data: dict, query_name: str) -> list[dict]:
     if data.get("code") == 200 and data.get("params"):
         for item in data["params"].get("list", []):
             unit_name = item.get("unitName", "")
+            nature_name = item.get("natureName", "")
+            leader_name = item.get("leaderName", "")
+            icp_api_info: dict | None = None
+            if unit_name or nature_name or leader_name:
+                icp_api_info = {
+                    "company_name": unit_name,
+                    "nature_name": nature_name,
+                    "leader_name": leader_name,
+                }
             results.append({
                 "domain": item.get("domain", ""),
                 "icp": item.get("mainLicence", ""),
                 "source": "miit",
                 "unitName": unit_name,
-                "natureName": item.get("natureName", ""),
-                "leaderName": item.get("leaderName", ""),
+                "natureName": nature_name,
+                "leaderName": leader_name,
                 "serviceLicence": item.get("serviceLicence", ""),
                 "limitAccess": item.get("limitAccess", ""),
                 "contentTypeName": item.get("contentTypeName", ""),
@@ -86,7 +95,7 @@ def _parse_miit_results(data: dict, query_name: str) -> list[dict]:
                 "mainId": item.get("mainId"),
                 "serviceId": item.get("serviceId"),
                 "total": data["params"].get("total", 0),
-                "icp_api": {"company_name": unit_name} if unit_name else None,
+                "icp_api": icp_api_info,
             })
     return results
 

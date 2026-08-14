@@ -1246,6 +1246,16 @@ def run_categorized(
         with get_cursor() as cur:
             complete_scan_task(cur, task_id, "completed", results)
 
+    # 扫描完成后刷新资产库（资产分类/ICP 关联即时可见；失败不阻断）
+    try:
+        from ..database.connection import get_cursor as _gc2
+        from ..database.dao import refresh_asset_library
+        with _gc2() as _cur2:
+            if _cur2 is not None:
+                refresh_asset_library(_cur2)
+    except Exception as _al_err:
+        logger.warning("刷新资产库失败（不阻断扫描收尾）: %s", _al_err, exc_info=True)
+
     logger.info("分类扫描完成: %s", results)
     logger.info("输出目录: %s", out_dir)
     return results

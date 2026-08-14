@@ -13,6 +13,10 @@ import type {
   ScanTriggerResponse,
   ScanLog,
   ICPQueryResponse,
+  AssetItem,
+  AssetListResponse,
+  AssetStatsResponse,
+  AssetDetail,
 } from '../types';
 
 const API_BASE = '/api';
@@ -229,3 +233,30 @@ export const batchAddProxies = (urls: string[], testBeforeAdd: boolean = false) 
     method: 'POST',
     body: JSON.stringify({ urls, test_before_add: testBeforeAdd }),
   });
+
+// Asset Library（资产库）
+export const getAssets = (
+  params: Record<string, string | number | boolean> = {}
+) => {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== '' && v !== false) qs.set(k, String(v));
+  });
+  return fetchJSON<AssetListResponse>(`/assets?${qs}`);
+};
+
+export const getAssetStats = () => fetchJSON<AssetStatsResponse>('/assets/stats');
+
+export const getAssetHostPorts = (host: string) =>
+  fetchJSON<AssetItem[]>(`/assets/host-ports?host=${encodeURIComponent(host)}`);
+
+export const getAssetDetail = (host: string, port: number) =>
+  fetchJSON<AssetDetail>(`/assets/${encodeURIComponent(host)}/${port}`);
+
+export const refreshAssets = () =>
+  fetchJSON<{ rows: number; elapsed_ms: number }>('/assets/refresh', { method: 'POST' });
+
+export const getAssetsExportUrl = (params: Record<string, string> = {}) => {
+  const qs = new URLSearchParams(params);
+  return `${API_BASE}/assets/export?${qs}`;
+};
