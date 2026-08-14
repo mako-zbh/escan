@@ -1016,7 +1016,7 @@ def get_asset_library_detail(cursor, host: str, port: int, scheme: str) -> dict 
                COALESCE(icp_api ->> 'nature_name', icp_api ->> 'company_type') AS nature
         FROM icp_results
         WHERE lower(ip_address) = %s OR lower(domain) = %s
-           OR %s LIKE '%.' || lower(domain)
+           OR %s LIKE '%%.' || lower(domain)
         ORDER BY queried_at DESC LIMIT 20
     """, (host, host, host))
     detail["icp_rows"] = [dict(zip(
