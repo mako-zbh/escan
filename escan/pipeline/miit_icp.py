@@ -40,6 +40,9 @@ _beian_instance = None
 # 串行锁：asyncio.run 每次新建事件循环，而 beian 是进程级单例 ——
 # 并发调用会跨循环共享 asyncio 原语与 token 状态，故整体串行化
 # （ICP 查询本身受 ICP_THREADS 与政府站限流约束，串行影响可控）。
+# 注意：threading.Lock 非重入 —— 此锁在 asyncio.run 期间被持有，
+# _get_beian 及其调用链（_query_single_async）运行在同一锁内，
+# 因此 _get_beian 内部绝不能再获取本锁（曾导致自死锁，见历史提交）。
 _miit_lock = threading.Lock()
 
 
@@ -48,15 +51,18 @@ def _get_beian():
 
     不再通过 os.chdir 切换工作目录：配置文件经 ICP_QUERY_CONFIG 环境变量
     定位（load_config 读取），避免进程级 cwd 副作用与并发竞态。
+
+    线程安全约定：调用方（query_icp_single/batch）始终在持有 _miit_lock
+    期间调用本函数（asyncio.run 被锁串行化），因此这里不再加锁；
+    在锁内二次获取非重入锁会造成自死锁。
     """
     global _beian_instance
-    with _miit_lock:
-        if _beian_instance is not None:
-            return _beian_instance
-
-        from ymicp import beian
-        _beian_instance = beian()
+    if _beian_instance is not None:
         return _beian_instance
+
+    from ymicp import beian
+    _beian_instance = beian()
+    return _beian_instance
 
 
 async def _query_single_async(name: str, page_size: int = 20) -> dict:
