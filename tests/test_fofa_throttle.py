@@ -15,6 +15,11 @@ def _reset_throttle():
     fofa_mod._last_query_ts = 0.0
 
 
+def _reset_breaker():
+    fofa_mod._conn_fail_count = 0
+    fofa_mod._conn_cooldown_until = 0.0
+
+
 class TestFofaThrottle:
     def test_first_call_no_wait(self, monkeypatch):
         """首个查询立即通过（无历史请求）。"""
@@ -57,4 +62,42 @@ class TestFofaThrottle:
         t0 = time.monotonic()
         fofa_mod._throttle_fofa()
         fofa_mod._throttle_fofa()
+        assert time.monotonic() - t0 < 0.05
+
+
+class TestFofaBreaker:
+    def test_two_failures_trip_cooldown(self, monkeypatch):
+        """连续 2 次连接失败 → 进入冷却，_wait_circuit 会等待。"""
+        monkeypatch.setattr(
+            fofa_mod.config, "getfloat", lambda k, d: 0.15 if k == "FOFA_COOLDOWN" else d
+        )
+        _reset_breaker()
+        fofa_mod._note_conn_failure()
+        fofa_mod._note_conn_failure()  # 达到阈值 → 冷却 0.15s
+        t0 = time.monotonic()
+        fofa_mod._wait_circuit()
+        assert time.monotonic() - t0 >= 0.15
+
+    def test_success_resets_breaker(self, monkeypatch):
+        """失败一次后成功 → 不再熔断，_wait_circuit 不等待。"""
+        monkeypatch.setattr(
+            fofa_mod.config, "getfloat", lambda k, d: 10.0 if k == "FOFA_COOLDOWN" else d
+        )
+        _reset_breaker()
+        fofa_mod._note_conn_failure()
+        fofa_mod._note_conn_success()
+        t0 = time.monotonic()
+        fofa_mod._wait_circuit()
+        assert time.monotonic() - t0 < 0.05
+
+    def test_cooldown_zero_disables_breaker(self, monkeypatch):
+        """FOFA_COOLDOWN=0 → 失败不进入冷却。"""
+        monkeypatch.setattr(
+            fofa_mod.config, "getfloat", lambda k, d: 0.0 if k == "FOFA_COOLDOWN" else d
+        )
+        _reset_breaker()
+        fofa_mod._note_conn_failure()
+        fofa_mod._note_conn_failure()
+        t0 = time.monotonic()
+        fofa_mod._wait_circuit()
         assert time.monotonic() - t0 < 0.05

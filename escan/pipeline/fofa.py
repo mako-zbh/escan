@@ -51,6 +51,49 @@ def _throttle_fofa() -> None:
         time.sleep(wait + jitter)
 
 
+# ---------------------------------------------------------------------------
+# 连接失败熔断：连续 N 次连接级失败（断连/重置）说明已进入代理 WAF 封禁
+# 窗口。此时继续重试会不断刷新封禁计时，应等待冷却结束再恢复。
+# ---------------------------------------------------------------------------
+_breaker_lock = threading.Lock()
+_conn_fail_count = 0
+_conn_cooldown_until = 0.0
+_CIRCUIT_MAX_FAILS = 2
+
+
+def _note_conn_failure() -> None:
+    """记录一次连接级失败；达到阈值进入冷却期。"""
+    global _conn_fail_count, _conn_cooldown_until
+    cooldown = config.getfloat("FOFA_COOLDOWN", "300")
+    with _breaker_lock:
+        _conn_fail_count += 1
+        if _conn_fail_count >= _CIRCUIT_MAX_FAILS and cooldown > 0:
+            _conn_cooldown_until = time.monotonic() + cooldown
+            _conn_fail_count = 0
+            logger.warning(
+                "FOFA 代理连续 %d 次连接失败，进入熔断冷却 %.0fs"
+                "（避免在 WAF 封禁窗口内连打刷新封禁计时）",
+                _CIRCUIT_MAX_FAILS, cooldown,
+            )
+
+
+def _note_conn_success() -> None:
+    """HTTP 层收到响应（无论状态码）即复位熔断计数。"""
+    global _conn_fail_count, _conn_cooldown_until
+    with _breaker_lock:
+        _conn_fail_count = 0
+        _conn_cooldown_until = 0.0
+
+
+def _wait_circuit() -> None:
+    """若处于熔断冷却期，等待至冷却结束（发起新请求前调用）。"""
+    with _breaker_lock:
+        wait = _conn_cooldown_until - time.monotonic()
+    if wait > 0:
+        logger.warning("FOFA 熔断冷却中，等待 %.0fs 后恢复查询...", wait)
+        time.sleep(wait)
+
+
 @dataclass
 class FofaAsset:
     """FOFA 查询返回的单条资产。"""
@@ -386,14 +429,20 @@ def _query_shenxd(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
 
     for rate_attempt in range(max_rate_limit_retries + 1):
         proxies = get_proxy(config.getbool("PROXY_ENABLED_FOFA"))
-        with proxy_guard(proxies):
-            resp = sess.post(
-                api_url, data=body,
-                headers={"Content-Type": "application/x-www-form-urlencoded",
-                         "Referer": f"{_proxy_origin()}/fofa/fofa1.php"},
-                timeout=180, proxies=proxies,
-                allow_redirects=False,
-            )
+        _wait_circuit()  # 处于熔断冷却期时先等冷却结束
+        try:
+            with proxy_guard(proxies):
+                resp = sess.post(
+                    api_url, data=body,
+                    headers={"Content-Type": "application/x-www-form-urlencoded",
+                             "Referer": f"{_proxy_origin()}/fofa/fofa1.php"},
+                    timeout=180, proxies=proxies,
+                    allow_redirects=False,
+                )
+        except requests.exceptions.ConnectionError:
+            _note_conn_failure()
+            raise
+        _note_conn_success()
         text = resp.text or ""
 
         # cookie 失效：302 重定向到登录页
@@ -447,10 +496,16 @@ def _query_official(query: str, size: int = FOFA_SIZE) -> list[FofaAsset]:
     }
 
     proxies = get_proxy(config.getbool("PROXY_ENABLED_FOFA"))
-    with proxy_guard(proxies):
-        resp = requests.get(
-            FOFA_OFFICIAL_API, params=params, timeout=180, proxies=proxies,
-        )
+    _wait_circuit()
+    try:
+        with proxy_guard(proxies):
+            resp = requests.get(
+                FOFA_OFFICIAL_API, params=params, timeout=180, proxies=proxies,
+            )
+    except requests.exceptions.ConnectionError:
+        _note_conn_failure()
+        raise
+    _note_conn_success()
     resp.raise_for_status()
     result = resp.json()
 
@@ -473,14 +528,20 @@ def _post_query(query: str, size: int) -> tuple[requests.Response, str]:
     api_url = config.get("FOFA_API")
     sess = _get_proxy_session()
     proxies = get_proxy(config.getbool("PROXY_ENABLED_FOFA"))
-    with proxy_guard(proxies):
-        resp = sess.post(
-            api_url, data=body,
-            headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                     "Referer": f"{_proxy_origin()}/fofa/fofa1.php"},
-            timeout=180, proxies=proxies,
-            allow_redirects=False,
-        )
+    _wait_circuit()
+    try:
+        with proxy_guard(proxies):
+            resp = sess.post(
+                api_url, data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                         "Referer": f"{_proxy_origin()}/fofa/fofa1.php"},
+                timeout=180, proxies=proxies,
+                allow_redirects=False,
+            )
+    except requests.exceptions.ConnectionError:
+        _note_conn_failure()
+        raise
+    _note_conn_success()
     text = resp.text or ""
     ctype = resp.headers.get("Content-Type", "")
     first_char = text.lstrip()[:1]

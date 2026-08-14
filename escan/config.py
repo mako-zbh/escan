@@ -159,6 +159,8 @@ FOFA_PROXY_PAGEPWD = _env("FOFA_PROXY_PAGEPWD")
 FOFA_SIZE = getint("FOFA_SIZE", "100")
 # 查询最小间隔（秒）：FOFA 代理对高频连打会触发反爬掐断，节流 + 随机抖动抑制
 FOFA_DELAY = getfloat("FOFA_DELAY", "2.5")
+# 连接失败熔断冷却（秒）：连续连接级失败进入 WAF 封禁窗口时停止连打
+FOFA_COOLDOWN = getfloat("FOFA_COOLDOWN", "300")
 
 # --- Hunter（奇安信鹰图）---
 HUNTER_API_KEY = _env("HUNTER_API_KEY")
