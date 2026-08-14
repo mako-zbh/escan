@@ -9,6 +9,7 @@ import {
   Database,
   LogOut,
   ShieldHalf,
+  Inbox,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
   { to: '/templates', label: '模板库', icon: Library, end: false },
   { to: '/scan', label: '扫描任务', icon: Radar, end: false },
   { to: '/vulnerabilities', label: '漏洞概览', icon: ShieldAlert, end: false },
+  { to: '/intel', label: '情报源', icon: Inbox, end: false },
   { to: '/proxy', label: '代理池', icon: Network, end: false },
   { to: '/settings', label: '设置', icon: Settings2, end: false },
 ];

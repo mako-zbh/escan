@@ -19,6 +19,9 @@ uv run escan pipeline status              # scan cache + DB stats
 uv run escan agent convert <md>           # MD→Nuclei YAML (single)
 uv run escan agent batch <dir>            # batch (incremental, dedup-aware)
 uv run escan pipeline categorized [dir]   # full 4-step scan pipeline
+uv run escan intel sync [--source ...]    # 漏洞情报多源同步（增量+幂等）
+uv run escan intel list --status pending  # 情报审阅队列
+uv run escan intel backfill-fofa --dry-run # AI 补全无查询模板的 FOFA 语法
 
 # Tests (pytest)
 uv run pytest tests/ -v
@@ -44,6 +47,7 @@ escan/
 ├── logging_config.py    # root logger, writes logs/vulnscan.log (legacy name)
 ├── agent/               # AI template gen: converter, prompts, ocr, validator, dedup (4-level)
 ├── pipeline/            # orchestrator (4 steps) + fofa/hunter/nuclei/icp/miit_icp/cache/checkpoint
+├── intel/               # 漏洞情报统一接入：sources/(适配器) clean.py(六步清洗) ai_backfill.py store.py review.py sync.py
 ├── database/            # models (DDL+migrations), dao (CRUD), connection (pool), maintenance
 ├── utils/               # network, proxy (pool), retry, files
 └── web/                 # FastAPI: app, routes, sse, auth (JWT), launcher, models

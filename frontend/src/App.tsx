@@ -13,6 +13,7 @@ import Proxy from './pages/Proxy';
 import Settings from './pages/Settings';
 import AssetLibrary from './pages/AssetLibrary';
 import AssetDetailPage from './pages/AssetDetail';
+import Intel from './pages/Intel';
 
 export default function App() {
   return (
@@ -28,6 +29,7 @@ export default function App() {
             <Route path="/assets" element={<AssetLibrary />} />
             <Route path="/assets/:host/:port" element={<AssetDetailPage />} />
             <Route path="/vulnerabilities" element={<Vulnerabilities />} />
+            <Route path="/intel" element={<Intel />} />
             <Route path="/proxy" element={<Proxy />} />
             <Route path="/settings" element={<Settings />} />
           </Route>

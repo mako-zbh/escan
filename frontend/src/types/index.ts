@@ -347,3 +347,38 @@ export interface SettingsMetaResponse {
 export interface SettingsValuesResponse {
   values: Record<string, string>;
 }
+
+// 情报源（漏洞情报统一接入）
+export interface IntelEntry {
+  id: number;
+  source: string;
+  source_id: string;
+  status: 'pending' | 'imported' | 'duplicate' | 'invalid' | 'rejected';
+  title: string;
+  cve: string;
+  fingerprint: string;
+  fofa_query: string;
+  category: string;
+  severity: string;
+  template_id: string;
+  error: string;
+  created_at: string;
+  imported_at: string;
+}
+
+export interface IntelStatsResponse {
+  counts: Record<string, number>;
+  total: number;
+}
+
+export interface IntelEntryListResponse {
+  items: IntelEntry[];
+  total: number;
+}
+
+export interface IntelSyncStatusResponse {
+  task_id: string;
+  status: string;
+  error: string;
+  logs: ScanLog[];
+}

@@ -281,3 +281,29 @@ export const saveSettings = (values: Record<string, string>) =>
     method: 'PUT',
     body: JSON.stringify({ values }),
   });
+
+// Intel（漏洞情报统一接入）
+export const getIntelStats = () => fetchJSON<import('../types').IntelStatsResponse>('/intel/stats');
+export const getIntelEntries = (params: {
+  status?: string; source?: string; limit?: number; offset?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params.status) qs.set('status', params.status);
+  if (params.source) qs.set('source', params.source);
+  qs.set('limit', String(params.limit ?? 50));
+  qs.set('offset', String(params.offset ?? 0));
+  return fetchJSON<import('../types').IntelEntryListResponse>(`/intel/entries?${qs}`);
+};
+export const startIntelSync = (data: {
+  source: string; limit?: number; dry_run: boolean;
+  backfill_ai: boolean; auto_approve: boolean;
+}) =>
+  fetchJSON<{ task_id: string; status: string }>('/intel/sync', {
+    method: 'POST', body: JSON.stringify(data),
+  });
+export const getIntelSyncStatus = (taskId: string) =>
+  fetchJSON<import('../types').IntelSyncStatusResponse>(`/intel/sync/${taskId}`);
+export const reviewIntelEntry = (id: number, action: 'approve' | 'reject') =>
+  fetchJSON<{ ok: boolean; status: string; message: string }>(`/intel/entries/${id}/review`, {
+    method: 'POST', body: JSON.stringify({ action }),
+  });

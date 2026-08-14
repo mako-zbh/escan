@@ -66,6 +66,7 @@ uv run uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 | 📋 **ICP 备案查询** | IP 反查走 ip138，备案查询走内置 icp_query（工信部官方，滑块验证码自动识别），爱站作为备用；域名直查自动回退根域 |
 | 🗂️ **资产库** | 资产按通用系统类型（指纹）、ICP 备案省份分类检索；一键 ICP 补全（默认只补有漏洞且无备案的资产，支持断点续跑） |
 | 🤖 **AI 模板生成** | DeepSeek AI 从漏洞描述生成 Nuclei YAML 模板，含 OCR + 4 级查重 |
+| 📡 **漏洞情报接入** | `escan intel` 多源统一接入（官方 nuclei-templates / Awesome-POC / 本地 MD·xray 归档）→ 六步清洗 → 自建库；缺查询 AI 兜底回填，待审队列人工审阅 |
 | 🖥️ **Web Dashboard** | React + TypeScript + Vite（shadcn/ui 深色主题），实时日志 SSE 推送 |
 | 🔄 **断点续扫** | `--resume` 从上次中断位置继续 |
 | 🧠 **增量扫描** | 24h 缓存命中跳过，仅查询新模板 |
@@ -87,7 +88,7 @@ uv run uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 ┌─ Web Dashboard (:5050) ───────────────────────────────┐
 │  React + TypeScript + Vite（shadcn/ui）                │
 │  仪表盘 · 模板库 · 扫描任务 · 漏洞总览 · 资产库 · ICP    │
-│  代理池管理 · 设置（保存即生效） · 实时日志 SSE          │
+│  情报源 · 代理池管理 · 设置（保存即生效） · 实时日志 SSE  │
 └────────────────────────────────────────────────────────┘
                            ↕ HTTP
 ┌─ FastAPI (:5050) ─────────────────────────────────────┐
@@ -164,6 +165,15 @@ uv run uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 | `ADMIN_USERNAME` | `admin` | 管理员用户名 |
 | `ADMIN_PASSWORD` | （空） | 非空即启用 JWT 登录认证（推荐对外部署必设） |
 
+### 漏洞情报
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `INTEL_GITHUB_TOKEN` | （空） | GitHub API token（可选，提高下载/API 限额） |
+| `INTEL_MD_DIR` | `intel-md` | 本地 MD 漏洞文章归档目录（相对项目根） |
+| `INTEL_XRAY_DIR` | `intel-xray` | 本地 xray poc 归档目录（如 PeiQi 镜像） |
+| `INTEL_CACHE_DIR` | `.intel-cache` | GitHub tarball 下载缓存 + 待审条目原始内容 |
+
 ---
 
 ## 📖 命令参考
@@ -224,6 +234,26 @@ escan pipeline icp-enrich --resume           # 从断点续跑（范围参数自
 
 查询策略：IPv4 先用 **ip138** 反查域名，再对每个域名走内置 **icp_query**（工信部官方）；域名资产直接查；子域名无结果自动回退根域；全部失败用**爱站**兜底。
 
+### Intel — 漏洞情报统一接入
+
+```bash
+# 同步（默认 official + md-dir；awesome-poc / xray-dir 需显式 --source）
+escan intel sync                                # 增量同步，幂等可重跑
+escan intel sync --source awesome-poc --limit 100
+escan intel sync --dry-run                      # 只清洗预览，不落库
+escan intel sync --backfill-ai                  # 缺查询时 DeepSeek 兜底生成
+escan intel sync --auto-approve                 # 无查询的模板也入库
+escan intel list --status pending               # 查看审阅队列
+escan intel backfill-fofa --dry-run             # AI 批量补全无查询模板（先抽查）
+
+# 本地归档目录：把公众号/先知 MD 放进 intel-md/，xray poc 放进 intel-xray/
+```
+
+**来源与清洗：** 多源适配器（GitHub 仓库 / 本地归档）→ 归一化 → 指纹提取 →
+查询解析（来源自带 metadata > fofa_queries.yaml 命中 > AI 兜底）→ 系统分类 →
+4/5 级跨源查重 → nuclei 校验 → 自建库。每条来源条目记入 `intel_entries`
+（pending/imported/duplicate/invalid/rejected），支持 Web 审阅队列与断点增量。
+
 ### Server — Web 服务
 
 ```bash
@@ -247,6 +277,7 @@ uvicorn escan.web.app:app --host 0.0.0.0 --port 5050
 | **扫描任务** | 启动扫描（类型/引擎/地域/资产数）、实时日志 SSE 推送、停止/继续、进度显示 |
 | **漏洞总览** | 跨模板漏洞表，ICP 备案关联，CSV 导出 |
 | **资产库** | 按系统类型 / 备案省份 / 是否有备案 / 是否有漏洞筛选；主机端口明细；ICP 补全任务 |
+| **情报源** | 漏洞来源同步（官方模板库/文章库/本地归档）、清洗统计、待审队列入库/丢弃 |
 | **ICP 查询** | 输入域名或单位名，调用内置 icp_query（工信部官方） |
 | **代理池管理** | 添加/删除/测试代理，批量验证添加，各组件独立开关 |
 | **设置** | 固定表单（43 项 7 分组），保存即生效 |
@@ -310,6 +341,7 @@ docker-compose.yml
 | 8 | 热查询路径组合索引 |
 | 9 | 资产库：asset_library 表 + category / icp_province 分类字段 |
 | 10 | 移除无消费方的物化视图（大表连接爆炸） |
+| 11 | 漏洞情报接入：intel_entries（审阅队列/幂等）+ intel_sync_state（增量游标） |
 
 ### 初始化
 
@@ -326,7 +358,7 @@ uv run python scripts/init_db.py --drop
 
 ### 表结构
 
-14 张表（物化视图已全部移除）：
+16 张表（物化视图已全部移除）：
 
 ```
 poc_templates ──── 模板库
@@ -336,6 +368,8 @@ scan_results ───── Nuclei 命中
 host_results ───── 提取的主机/域名
 icp_results ────── ICP 备案
 asset_library ──── 资产库（聚合视图，host+port+scheme 唯一）
+intel_entries ──── 情报条目（来源记账 + 审阅队列）
+intel_sync_state ─ 情报来源增量游标
 query_cache ────── 查询缓存
 dedup_index ────── AI 去重索引
 scan_logs ──────── 扫描实时日志
@@ -371,6 +405,14 @@ escan/
 │   │   ├── miit_icp.py        # MIIT 官方 ICP 封装
 │   │   ├── cache.py           # 增量缓存
 │   │   └── checkpoint.py      # 断点续扫
+│   ├── intel/                 # 漏洞情报统一接入
+│   │   ├── models.py          # RawIntel 归一化模型 + 状态常量
+│   │   ├── sources/           # 来源适配器（GitHub 仓库 / MD / xray 归档）
+│   │   ├── clean.py           # 六步清洗管道（指纹/查询/分类/查重/校验）
+│   │   ├── ai_backfill.py     # AI 兜底生成 FOFA 查询 + backfill-fofa
+│   │   ├── store.py           # 落库（文件 + fofa store + DB 记账）
+│   │   ├── review.py          # 审阅 approve/reject
+│   │   └── sync.py            # 同步编排（CLI / Web 后台线程共用）
 │   ├── database/              # 数据访问层
 │   │   ├── models.py          # DDL + 10 版迁移
 │   │   ├── dao.py             # CRUD 操作
@@ -390,7 +432,7 @@ escan/
 ├── frontend/                  # React + TypeScript + Vite
 │   ├── src/
 │   │   ├── pages/             # Dashboard / Templates / Scan / Vulnerabilities /
-│   │   │                      # AssetLibrary / AssetDetail / Proxy / Settings / Login
+│   │   │                      # AssetLibrary / AssetDetail / Intel / Proxy / Settings / Login
 │   │   ├── components/        # shadcn/ui 复用组件
 │   │   ├── hooks/             # useSSE / useSSELogs / useSSEStream
 │   │   ├── services/api.ts    # API 调用
@@ -425,6 +467,11 @@ escan/
 | `GET` | `/api/scans/{id}/logs` | 历史日志 |
 | `POST` | `/api/icp/query` | 域名/单位名 ICP 查询（内置 icp_query） |
 | `POST` | `/api/icp/enrich` | 启动资产库 ICP 补全（默认仅无备案 + 有漏洞，支持分类/省份/数量过滤） |
+| `GET` | `/api/intel/stats` | 情报条目状态统计 |
+| `GET` | `/api/intel/entries` | 情报条目列表（审阅队列） |
+| `POST` | `/api/intel/sync` | 启动情报同步（后台任务） |
+| `GET` | `/api/intel/sync/{task_id}` | 情报同步状态 + 日志 |
+| `POST` | `/api/intel/entries/{id}/review` | 审阅：approve 入库 / reject 丢弃 |
 | `GET` | `/api/assets` | 资产库列表（分类/省份/备案/漏洞筛选） |
 | `GET` | `/api/assets/stats` | 资产库统计 |
 | `GET` | `/api/assets/export` | 资产库 CSV 导出 |

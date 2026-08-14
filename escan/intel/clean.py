@@ -196,10 +196,41 @@ def _clean_xray(item: RawIntel, opts: CleanOptions, cur) -> CleanResult:
     return res
 
 
+def _cache_raw(item: RawIntel) -> str:
+    """待审条目原始内容落盘，供审阅 approve 时重新清洗。返回缓存路径或空串。"""
+    from ..config import ROOT_DIR
+    from ..config import get as _cfg_get
+    cache = Path(_cfg_get("INTEL_CACHE_DIR", str(ROOT_DIR / ".intel-cache"))) / "pending"
+    cache.mkdir(parents=True, exist_ok=True)
+    ext = ".md" if item.format == FORMAT_MD else ".yaml"
+    safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", item.source_id)[:80]
+    p = cache / f"{item.source}__{safe}__{item.raw_hash}{ext}"
+    p.write_text(item.md or item.yaml or "", encoding="utf-8")
+    return str(p)
+
+
+def _find_cached_raw(source: str, source_id: str) -> tuple[str, str] | None:
+    """按 (source, source_id) 找最近一次缓存的原始内容，返回 (format, content)。"""
+    from ..config import ROOT_DIR
+    from ..config import get as _cfg_get
+    cache = Path(_cfg_get("INTEL_CACHE_DIR", str(ROOT_DIR / ".intel-cache"))) / "pending"
+    if not cache.is_dir():
+        return None
+    safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", source_id)[:80]
+    matches = sorted(cache.glob(f"{source}__{safe}__*"), key=lambda p: p.stat().st_mtime)
+    if not matches:
+        return None
+    p = matches[-1]
+    fmt = FORMAT_MD if p.suffix == ".md" else FORMAT_NUCLEI
+    return fmt, p.read_text(encoding="utf-8")
+
+
 def _record(cur, opts: CleanOptions, item: RawIntel, res: CleanResult) -> None:
     """记账（intel_entries upsert）；dry-run 完全不写 DB。"""
     if opts.dry_run:
         return
+    if res.status == STATUS_PENDING:
+        _cache_raw(item)
     intel_store.upsert_intel_entry(
         cur, item, res.status, title=res.title, cve=res.cve,
         fingerprint=res.fingerprint, query=res.query, category=res.category,
