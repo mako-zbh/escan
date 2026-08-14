@@ -316,6 +316,22 @@ def cmd_pipeline_categorized_incremental(args):
         print(f"增量分类扫描完成 ({engine}): 资产 {results['step1']}, 漏洞 {results['step2']}")
 
 
+def cmd_pipeline_icp_enrich(args):
+    from .pipeline.icp_enrich import run_icp_enrich
+    setup_logging("escan")
+    results = run_icp_enrich(
+        only_missing=not getattr(args, "all", False),
+        category=getattr(args, "category", "") or "",
+        province=getattr(args, "province", "") or "",
+        limit=getattr(args, "limit", None),
+        resume=getattr(args, "resume", False),
+    )
+    print(f"ICP 补全完成: 处理 {results['processed']}/{results['total']} 个主机, "
+          f"写入 {results['hits']} 条备案, 失败 {results['failed']}")
+    if results["failed"]:
+        print(f"断点文件: {results['checkpoint']}（--resume 续跑）")
+
+
 def cmd_pipeline_status(args):
     from .pipeline.orchestrator import get_status
     setup_logging("escan")
@@ -453,6 +469,15 @@ def main():
 
     status_parser = pipe_sub.add_parser("status", help="查看扫描缓存状态")
     status_parser.set_defaults(func=cmd_pipeline_status)
+
+    enrich_parser = pipe_sub.add_parser("icp-enrich", help="资产库 ICP 备案补全")
+    enrich_parser.add_argument("--all", action="store_true",
+                               help="重查全部主机（默认仅无备案的）")
+    enrich_parser.add_argument("--category", default="", help="仅补全指定系统类型")
+    enrich_parser.add_argument("--province", default="", help="仅补全指定备案省份")
+    enrich_parser.add_argument("--limit", type=int, default=None, help="最多处理主机数")
+    enrich_parser.add_argument("--resume", action="store_true", help="从断点续跑")
+    enrich_parser.set_defaults(func=cmd_pipeline_icp_enrich)
 
     # --- server ---
     server_parser = sub.add_parser("server", help="启动 Web 服务（API + 前端）")

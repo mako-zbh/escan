@@ -2,10 +2,11 @@ import { Fragment, useEffect, useState, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Globe, BadgeCheck, Boxes, RefreshCw, Download, ChevronDown,
-  ChevronRight, ShieldAlert, Search, X,
+  ChevronRight, ShieldAlert, Search, X, ScanSearch,
 } from 'lucide-react';
 import {
   getAssets, getAssetStats, getAssetHostPorts, refreshAssets, getAssetsExportUrl,
+  startIcpEnrich,
 } from '../services/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -16,6 +17,11 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import { Checkbox } from '@/components/ui/checkbox';
+import { useToast } from '../components/toastContext';
+import {
   Table, TableHeader, TableBody, TableRow, TableHead, TableCell,
 } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -25,6 +31,7 @@ import type { AssetItem, AssetStatsResponse } from '../types';
 const PAGE_SIZE = 50;
 
 export default function AssetLibrary() {
+  const { showToast } = useToast();
   const [stats, setStats] = useState<AssetStatsResponse | null>(null);
   const [items, setItems] = useState<AssetItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -39,6 +46,10 @@ export default function AssetLibrary() {
   const [error, setError] = useState('');
   const [expandedHost, setExpandedHost] = useState<string | null>(null);
   const [hostPorts, setHostPorts] = useState<AssetItem[]>([]);
+  const [enrichOpen, setEnrichOpen] = useState(false);
+  const [enrichOnlyMissing, setEnrichOnlyMissing] = useState(true);
+  const [enrichLimit, setEnrichLimit] = useState('');
+  const [enrichStarting, setEnrichStarting] = useState(false);
   const seqRef = useRef(0);
 
   const loadAssets = useCallback(async () => {
@@ -107,6 +118,24 @@ export default function AssetLibrary() {
     setOffset(0);
   };
 
+  const handleEnrich = async () => {
+    setEnrichStarting(true);
+    try {
+      const res = await startIcpEnrich({
+        only_missing: enrichOnlyMissing,
+        category,
+        province,
+        limit: enrichLimit ? Number(enrichLimit) : undefined,
+      });
+      showToast(`ICP 补全任务已启动: ${res.task_id.slice(-8)}，可在「扫描任务」页查看进度`, 'success');
+      setEnrichOpen(false);
+    } catch (e) {
+      showToast(`启动失败: ${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setEnrichStarting(false);
+    }
+  };
+
   const exportHref = getAssetsExportUrl({
     category, icp_province: province, has_icp: hasIcp, q,
   });
@@ -116,6 +145,9 @@ export default function AssetLibrary() {
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">资产库</h1>
         <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => setEnrichOpen(true)}>
+            <ScanSearch className="size-4" /> ICP 补全
+          </Button>
           <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
             <RefreshCw className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
             刷新
@@ -261,6 +293,53 @@ export default function AssetLibrary() {
       </Card>
 
       {error && <p className="text-sm text-red-400">加载失败: {error}</p>}
+
+      {/* ICP 补全对话框 */}
+      <Dialog open={enrichOpen} onOpenChange={setEnrichOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>ICP 备案补全</DialogTitle>
+            <DialogDescription>
+              对资产库内的主机批量重新查询备案并更新数据。IP 反查用 ip138，备案查询用内置 icp_query（工信部官方），爱站作为备用。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={enrichOnlyMissing}
+                onCheckedChange={(v) => setEnrichOnlyMissing(v === true)}
+              />
+              仅补全无备案的资产（推荐）
+            </label>
+            <div className="flex items-center gap-2 text-sm">
+              <span className="shrink-0 text-muted-foreground">数量上限</span>
+              <Input
+                type="number"
+                min={1}
+                max={50000}
+                placeholder="不填 = 全部"
+                value={enrichLimit}
+                onChange={(e) => setEnrichLimit(e.target.value)}
+              />
+            </div>
+            {(category || province) && (
+              <p className="text-xs text-muted-foreground">
+                将按当前筛选执行：{category || '全部分类'} · {province || '全部省份'}
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              全量约 3 万+ 主机、耗时数小时；支持断点续跑（CLI: escan pipeline icp-enrich --resume），
+              进度在「扫描任务」页查看。
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setEnrichOpen(false)}>取消</Button>
+            <Button onClick={handleEnrich} disabled={enrichStarting}>
+              {enrichStarting ? '启动中...' : '启动补全'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 资产表 */}
       <Card>

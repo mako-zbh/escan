@@ -260,3 +260,14 @@ export const getAssetsExportUrl = (params: Record<string, string> = {}) => {
   const qs = new URLSearchParams(params);
   return `${API_BASE}/assets/export?${qs}`;
 };
+
+export const startIcpEnrich = (data: {
+  only_missing: boolean;
+  category: string;
+  province: string;
+  limit?: number;
+}) =>
+  fetchJSON<{ task_id: string; status: string }>('/icp/enrich', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });

@@ -1041,6 +1041,53 @@ async def asset_detail(host: str, port: int):
     return _serialize(detail)
 
 
+class IcpEnrichRequest(BaseModel):
+    only_missing: bool = True
+    category: str = ""
+    province: str = ""
+    limit: int | None = None
+
+
+@router.post("/icp/enrich", tags=["ICP"])
+async def trigger_icp_enrich(body: IcpEnrichRequest):
+    """启动资产库 ICP 补全任务（后台执行，进度走 /api/scans/{task_id} 系列）。"""
+    if body.limit is not None and not (1 <= body.limit <= 50000):
+        raise HTTPException(status_code=400, detail="limit 需在 1-50000 之间")
+
+    with get_cursor() as cur:
+        if cur is None:
+            raise HTTPException(status_code=503, detail="database not available")
+        task_id = create_scan_task(cur, "icp-enrich", "fofa", "web-triggered")
+
+    def _run():
+        stop_event = threading.Event()
+        _scan_stop_events[task_id] = stop_event
+        from ..pipeline.icp_enrich import run_icp_enrich
+        try:
+            run_icp_enrich(
+                task_id=task_id, only_missing=body.only_missing,
+                category=body.category, province=body.province,
+                limit=body.limit, stop_event=stop_event,
+            )
+        except Exception as e:
+            logger.error("ICP 补全任务异常: %s", e, exc_info=True)
+            with get_cursor() as cur:
+                if cur is not None:
+                    insert_scan_log(cur, task_id, None, "ERROR", f"ICP 补全失败: {e}")
+                    complete_scan_task(cur, task_id, "failed", {"error_message": str(e)})
+        finally:
+            _scan_stop_events.pop(task_id, None)
+            sse_manager.close_task_sync(task_id)
+            sse_manager.close_task_sync(f"{task_id}:logs")
+
+    t = threading.Thread(target=_run, daemon=True)
+    _scan_threads[task_id] = t
+    t.start()
+    logger.info("启动 ICP 补全: %s only_missing=%s category=%s province=%s limit=%s",
+                task_id, body.only_missing, body.category, body.province, body.limit)
+    return {"task_id": task_id, "status": "started"}
+
+
 # --- Vulnerabilities ---
 
 @router.get("/vulnerabilities", response_model=VulnerabilityListResponse, tags=["Vulnerabilities"])

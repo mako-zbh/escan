@@ -755,7 +755,8 @@ def refresh_asset_library(cursor) -> int:
                    x.icp_number,
                    x.icp_api ->> 'company_name' AS icp_company,
                    x.icp_province,
-                   COALESCE(x.icp_api ->> 'nature_name', x.icp_api ->> 'company_type') AS icp_nature
+                   COALESCE(x.icp_api ->> 'nature_name', x.icp_api ->> 'company_type') AS icp_nature,
+                   x.queried_at
             FROM (
                 SELECT ip_address AS host, icp_number, icp_api, icp_province, queried_at
                 FROM icp_results WHERE ip_address IS NOT NULL
@@ -769,7 +770,9 @@ def refresh_asset_library(cursor) -> int:
             SELECT DISTINCT ON (host) host, icp_number, icp_company, icp_province, icp_nature
             FROM icp_agg
             WHERE icp_number IS NOT NULL OR icp_company IS NOT NULL
-            ORDER BY host, icp_number NULLS LAST
+            -- 优先有备案号的行，其次有主体名的（MIIT 信息更全），同质量下取最新
+            ORDER BY host, (icp_number IS NULL) ASC,
+                     (icp_company IS NULL OR icp_company = '') ASC, queried_at DESC
         ),
         vuln_agg AS (
             SELECT lower(hr.host) AS host, COUNT(*) AS vuln_count, MAX(sr.severity) AS severity_max
@@ -1037,3 +1040,79 @@ def get_asset_library_detail(cursor, host: str, port: int, scheme: str) -> dict 
     )) for r in cursor.fetchall()]
 
     return detail
+
+
+def insert_icp_enrich_results(cursor, task_id: str, entries: list[dict]) -> int:
+    """ICP 补全结果入库（同 run 内同 (ip, domain) 覆盖更新）。
+
+    entries: [{"ip": str|None, "domain": str|None, "icp_number": str|None,
+               "icp_api": dict|None, "source": str}]
+    至少 icp_number 或 icp_api 之一非空才写入；icp_province 自动推导。
+    """
+    if cursor is None or not entries:
+        return 0
+    from psycopg2.extras import execute_values
+    from ..utils.system_category import province_from_icp
+
+    rows = []
+    for e in entries:
+        icp_number = e.get("icp_number") or None
+        icp_api = e.get("icp_api") or None
+        if not icp_number and not icp_api:
+            continue
+        rows.append((
+            str(uuid.uuid4()), task_id,
+            e.get("ip") or None,
+            e.get("domain") or "",
+            icp_number,
+            e.get("source", "aizhan"),
+            json.dumps(icp_api) if icp_api else None,
+            province_from_icp(icp_number),
+        ))
+
+    if not rows:
+        return 0
+
+    execute_values(cursor, """
+        INSERT INTO icp_results
+            (icp_result_id, task_id, ip_address, domain, icp_number, source, icp_api, icp_province)
+        VALUES %s
+        ON CONFLICT (task_id, ip_address, domain) DO UPDATE SET
+            icp_number = EXCLUDED.icp_number,
+            icp_api = EXCLUDED.icp_api,
+            icp_province = EXCLUDED.icp_province,
+            queried_at = NOW()
+    """, rows, page_size=200)
+    return cursor.rowcount
+
+
+def list_asset_library_hosts(cursor, only_missing: bool = True, category: str = "",
+                             province: str = "", limit: int | None = None,
+                             exclude_hosts: set[str] | None = None) -> list[str]:
+    """资产库待查 ICP 的唯一主机列表（host 级去重，避免同 IP 多端口重复查询）。"""
+    if cursor is None:
+        return []
+    where: list[str] = []
+    params: list = []
+    where.append("host <> '0.0.0.0'")  # 无效解析产物，跳过
+    if only_missing:
+        where.append("icp_number IS NULL")
+    if category:
+        where.append("category = %s")
+        params.append(category)
+    if province:
+        where.append("icp_province = %s")
+        params.append(province)
+    if exclude_hosts:
+        where.append("host != ALL(%s)")
+        params.append(sorted(exclude_hosts))
+    where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+    sql = (
+        f"SELECT DISTINCT host FROM asset_library {where_clause} "
+        "ORDER BY host"
+    )
+    if limit:
+        sql += " LIMIT %s"
+        params.append(limit)
+    cursor.execute(sql, params)
+    return [r[0] for r in cursor.fetchall()]
