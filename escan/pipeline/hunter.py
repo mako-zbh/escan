@@ -114,7 +114,9 @@ def _query_official(query: str, size: int = HUNTER_SIZE) -> list[FofaAsset]:
 
     query_b64 = base64.urlsafe_b64encode(hunter_query.encode("utf-8")).decode("utf-8")
 
-    page_size = min(size, 20)
+    # Hunter 对 page_size 有下限要求（实测 <10 返回「页大小不合法」），
+    # 夹取到 [10, 20]：过小的 size 只多取少量资产，无副作用
+    page_size = max(10, min(size, 20))
     page = 1
     seen: dict[tuple, FofaAsset] = {}
 
