@@ -21,7 +21,7 @@ import yaml
 
 from ..logging_config import get_logger
 from .models import (
-    FORMAT_MD, FORMAT_NUCLEI,
+    FORMAT_MD, FORMAT_NUCLEI, FORMAT_XRAY,
     STATUS_DUPLICATE, STATUS_IMPORTED, STATUS_INVALID, STATUS_PENDING,
     CleanResult, RawIntel,
 )
@@ -160,8 +160,40 @@ def _clean_one(item: RawIntel, index, opts: CleanOptions, cur) -> CleanResult:
 
     if item.format == FORMAT_MD:
         return _clean_md(item, index, opts, cur)
+    if item.format == FORMAT_XRAY:
+        return _clean_xray(item, opts, cur)
 
     return _clean_nuclei(item, index, opts, cur, res)
+
+
+def _clean_xray(item: RawIntel, opts: CleanOptions, cur) -> CleanResult:
+    """xray 格式：只提取指纹/查询记入待审队列（模板转换需人工/AI 后续处理）。"""
+    res = CleanResult(source=item.source, source_id=item.source_id,
+                      title=item.title, severity=item.severity, cve=item.cve)
+    if "parse_error" in item.meta:
+        res.status = STATUS_INVALID
+        res.reason = str(item.meta["parse_error"])
+        _record(cur, opts, item, res)
+        return res
+    # 指纹：从文件名/标题推导
+    from ..utils.fofa_store import derive_fingerprint_from_id
+    slug = re.sub(r"[^a-z0-9-]+", "-", (item.title or item.source_id).lower()).strip("-")
+    res.fingerprint = derive_fingerprint_from_id(slug) or slug
+    # 查询：适配器已提取 > 自行从 detail.fingerprint 提取
+    query = _normalize_query(item.query)
+    if not query:
+        try:
+            doc = yaml.safe_load(item.yaml or "")
+            detail = (doc or {}).get("detail") or {}
+            if isinstance(detail, dict) and detail.get("fingerprint"):
+                query = _normalize_query(str(detail["fingerprint"]))
+        except Exception:
+            query = ""
+    res.query = query
+    res.status = STATUS_PENDING
+    res.reason = "xray 格式：已提取指纹/查询，待转换为 nuclei 模板"
+    _record(cur, opts, item, res)
+    return res
 
 
 def _record(cur, opts: CleanOptions, item: RawIntel, res: CleanResult) -> None:
@@ -222,6 +254,12 @@ def _clean_md(item: RawIntel, index, opts: CleanOptions, cur) -> CleanResult:
     else:
         res.fingerprint = _extract_fingerprint(content, out.stem)
         res.query = _resolve_query(res.template_id, res.fingerprint)
+        # MD 无 FOFA 章节时 AI 兜底补查询（backfill-ai 开启时）
+        if not res.query and opts.backfill_ai:
+            res.query = _ai_backfill_query(item, res.title, res.fingerprint)
+            if res.query:
+                intel_store.save_fofa_entry(res.template_id, res.fingerprint, res.query)
+                res.reason = "MD 转换入库（AI 补全查询）"
         from ..utils.system_category import classify_template
         res.category = classify_template(res.fingerprint, str(doc.get("info", {}).get("name") or ""))
         _upsert_poc_template(cur, doc, res, out)

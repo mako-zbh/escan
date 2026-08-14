@@ -136,6 +136,16 @@ def _parse_official_template(source: str, source_id: str, content: str) -> RawIn
     return item
 
 
+def _parse_md_file(source: str, source_id: str, content: str) -> RawIntel:
+    """GitHub 仓库内的 MD 漏洞文章 → md 格式条目（走 agent 转换链路）。"""
+    item = RawIntel(source=source, source_id=source_id, format="md", md=content)
+    for line in content.splitlines():
+        if line.startswith("# "):
+            item.title = line[2:].strip()
+            break
+    return item
+
+
 REPO_CONFIGS = {
     "official": {
         "owner": "projectdiscovery",
@@ -146,6 +156,17 @@ REPO_CONFIGS = {
         # --all 放开导入全部模板（无查询的进 pending）。
         "require_query": True,
         "parser": _parse_official_template,
+    },
+    "awesome-poc": {
+        # Threekiii/Awesome-POC：按 分类/漏洞名.md 归档的 MD 文章库，
+        # 无固定 FOFA 章节 → AI 转换后靠 backfill-fofa 补查询。
+        "owner": "Threekiii",
+        "repo": "Awesome-POC",
+        "branch": "master",
+        "glob": "**/*.md",
+        "require_query": False,
+        "parser": _parse_md_file,
+        "skip_files": ["readme.md", "license"],
     },
 }
 
@@ -184,7 +205,9 @@ class GithubRepoSource(SourceAdapter):
         items: list[RawIntel] = []
         require_query = bool(cfg.get("require_query"))
         parser = cfg["parser"]
+        skip_files = {s.lower() for s in cfg.get("skip_files", [])}
         files = sorted(extract_dir.rglob("*.yaml"))
+        files += sorted(extract_dir.rglob("*.md"))
         for i, f in enumerate(files):
             if stop_event is not None and stop_event.is_set():
                 break
@@ -193,6 +216,8 @@ class GithubRepoSource(SourceAdapter):
             try:
                 rel = f.relative_to(extract_dir).as_posix()
             except ValueError:
+                continue
+            if f.name.lower() in skip_files:
                 continue
             if not _match_rel(rel, cfg["glob"]):
                 continue

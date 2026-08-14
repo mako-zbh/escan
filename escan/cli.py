@@ -396,14 +396,17 @@ def cmd_intel_sync(args):
     from .intel.models import STATUS_IMPORTED, STATUS_PENDING
 
     setup_logging("escan")
+    # 默认来源：official（自带查询优先）+ md-dir（本地归档）。
+    # awesome-poc 为全量 MD 文章库（数千篇、AI 转换耗时），需显式 --source 指定。
     sources = ([s.strip() for s in args.source.split(",") if s.strip()]
-               if args.source else known_sources())
+               if args.source else ["official", "md-dir"])
     if not sources:
         print("没有可用的情报来源")
         sys.exit(1)
 
     opts = intel_clean.CleanOptions(auto_approve=args.auto_approve,
-                                    dry_run=args.dry_run)
+                                    dry_run=args.dry_run,
+                                    backfill_ai=args.backfill_ai)
     index = DedupIndex(POC_DIR)
     grand = {"imported": 0, "pending": 0, "duplicate": 0, "invalid": 0, "items": 0}
 
@@ -464,6 +467,21 @@ def cmd_intel_list(args):
     for r in rows:
         print(f"#{r['id']} [{r['status']}] {r['source']}/{r['source_id'][:50]} "
               f"→ {r['title'][:40]} tpl={r['template_id'] or '-'} {r['error'] or ''}")
+
+
+def cmd_intel_backfill(args):
+    """escan intel backfill-fofa — 为无查询模板 AI 生成 FOFA 语法。"""
+    from .intel.ai_backfill import backfill_missing
+
+    setup_logging("escan")
+    report = backfill_missing(limit=args.limit, dry_run=args.dry_run)
+    print(f"无查询模板: {report['missing']}/{report['total']}"
+          + (f"（本次处理 {len(report['items'])} 个）" if args.limit else ""))
+    for tid, query in report["items"]:
+        tag = "dry-run" if args.dry_run else "写入"
+        print(f"  [{tag}] {tid} → {query}")
+    print(f"\n完成: 生成 {report['generated']} 条查询"
+          + (" [dry-run 未写入]" if args.dry_run else ""))
 
 
 def main():
@@ -572,12 +590,14 @@ def main():
 
     sync_parser = intel_sub.add_parser("sync", help="同步外部漏洞来源")
     sync_parser.add_argument("--source", default="",
-                             help="来源名（逗号分隔），留空 = 全部已注册来源")
+                             help="来源名（逗号分隔），留空 = official + md-dir（awesome-poc 需显式指定）")
     sync_parser.add_argument("--all", action="store_true",
                              help="官方模板源放开全量（默认仅收自带 FOFA/Hunter 查询的模板）")
     sync_parser.add_argument("--limit", type=int, default=None, help="每个来源最多处理条目数")
     sync_parser.add_argument("--auto-approve", action="store_true",
                              help="无查询的模板也入库（默认进 pending）")
+    sync_parser.add_argument("--backfill-ai", action="store_true",
+                             help="缺查询时调用 DeepSeek 兜底生成 FOFA 查询")
     sync_parser.add_argument("--dry-run", action="store_true", help="只清洗不入库")
     sync_parser.set_defaults(func=cmd_intel_sync)
 
@@ -586,6 +606,12 @@ def main():
     list_parser.add_argument("--source", default="", help="过滤来源")
     list_parser.add_argument("--limit", type=int, default=50, help="返回条数")
     list_parser.set_defaults(func=cmd_intel_list)
+
+    backfill_parser = intel_sub.add_parser(
+        "backfill-fofa", help="AI 批量补全无查询模板的 FOFA 语法（写入 fofa_queries.yaml）")
+    backfill_parser.add_argument("--limit", type=int, default=None, help="最多处理模板数")
+    backfill_parser.add_argument("--dry-run", action="store_true", help="只打印生成的查询，不写 store")
+    backfill_parser.set_defaults(func=cmd_intel_backfill)
 
     args = parser.parse_args()
     if hasattr(args, "func"):
