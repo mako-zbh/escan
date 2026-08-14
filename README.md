@@ -27,23 +27,26 @@ cp .env .env.local
 ./scripts/docker-build.sh --restart      # 重建并重启
 ```
 
-### 方式二：本地开发
+### 方式二：本地开发（uv 管理）
 
 ```bash
-git clone <repo> && cd tools
+git clone <repo> && cd escan
 
-# 后端
-pip install -r requirements.txt
+# 安装依赖（Python 3.11+，由 uv 管理）
+uv sync
 cp .env .env.local   # 编辑 .env.local 填入真实值
 
 # 前端
 cd frontend && npm install && cd ..
 
-# 初始化数据库（首次使用）
-python scripts/init_db.py --create
+# 初始化数据库（首次使用；PostgreSQL 需已启动）
+uv run python scripts/init_db.py --create
 
-# 启动
-uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
+# 启动（FastAPI :5050 + Vite 开发服务器 :5173）
+uv run escan server
+
+# 或仅后端
+uv run uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 ```
 
 浏览器打开 `http://localhost:5050`。
@@ -60,13 +63,14 @@ uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 |------|------|
 | 🔍 **多引擎资产收集** | FOFA / Hunter 双引擎，地域筛选 |
 | ⚡ **Nuclei 漏洞扫描** | 每个模板独立扫描专属资产，避免交叉扫描 |
-| 📋 **ICP 备案查询** | 爱站反查 + MIIT 官方 API（滑块验证码自动识别 + IPv6 代理轮换） |
+| 📋 **ICP 备案查询** | IP 反查走 ip138，备案查询走内置 icp_query（工信部官方，滑块验证码自动识别），爱站作为备用；域名直查自动回退根域 |
+| 🗂️ **资产库** | 资产按通用系统类型（指纹）、ICP 备案省份分类检索；一键 ICP 补全（默认只补有漏洞且无备案的资产，支持断点续跑） |
 | 🤖 **AI 模板生成** | DeepSeek AI 从漏洞描述生成 Nuclei YAML 模板，含 OCR + 4 级查重 |
-| 🖥️ **Web Dashboard** | React + TypeScript + Vite，实时日志 SSE 推送 |
+| 🖥️ **Web Dashboard** | React + TypeScript + Vite（shadcn/ui 深色主题），实时日志 SSE 推送 |
 | 🔄 **断点续扫** | `--resume` 从上次中断位置继续 |
 | 🧠 **增量扫描** | 24h 缓存命中跳过，仅查询新模板 |
 | 🌐 **全局代理池** | 轮询/随机策略，各组件独立开关，批量验证添加 |
-| ⚙️ **配置热重载** | 修改 `.env` / `.env.local` 后无需重启，`POST /api/config/reload` 即时生效 |
+| ⚙️ **配置热生效** | 修改 `.env` / `.env.local` 自动监听重载；前端设置页固定表单，保存即生效无需重启 |
 | 🐳 **Docker 一键部署** | docker-compose：PostgreSQL + eScan 单端口运行 |
 
 ---
@@ -76,18 +80,18 @@ uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 ```
 ┌─ CLI ──────────────────────────────────────────────────┐
 │  escan agent convert|batch|check     AI 模板生成     │
-│  escan pipeline categorized|search    扫描流水线     │
+│  escan pipeline categorized|icp-enrich  扫描流水线    │
 │  escan server                         Web 服务启动    │
 └────────────────────────────────────────────────────────┘
 
 ┌─ Web Dashboard (:5050) ───────────────────────────────┐
-│  React + TypeScript + Vite                             │
-│  模板库 · 漏洞总览 · ICP 查询 · 扫描控制 · 配置管理    │
-│  代理池管理 · 实时日志 SSE · 进度推送                    │
+│  React + TypeScript + Vite（shadcn/ui）                │
+│  仪表盘 · 模板库 · 扫描任务 · 漏洞总览 · 资产库 · ICP    │
+│  代理池管理 · 设置（保存即生效） · 实时日志 SSE          │
 └────────────────────────────────────────────────────────┘
                            ↕ HTTP
 ┌─ FastAPI (:5050) ─────────────────────────────────────┐
-│  REST API + PostgreSQL 13 表 + MIIT 官方 ICP            │
+│  REST API + PostgreSQL 14 表 + 内置 MIIT ICP           │
 │  SSE 事件流：进度 + 日志 + 实时推送                      │
 └────────────────────────────────────────────────────────┘
 
@@ -95,7 +99,7 @@ uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 │  Step 1: FOFA/Hunter 资产收集（可配资产数 1-10000）     │
 │  Step 2: Nuclei 模板扫描（每模板只扫专属资产）           │
 │  Step 3: Host/IP 提取                                   │
-│  Step 4: ICP 备案查询（爱站 + MIIT 官方）                │
+│  Step 4: ICP 备案查询（内置 icp_query + ip138 + 爱站）   │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -103,10 +107,9 @@ uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 
 ## 🔧 配置
 
-加载优先级：**环境变量 > .env.local > .env > 默认值**。
+加载优先级：**环境变量 > .env.local > .env > 默认值**。配置文件被 mtime 监听，修改后自动重载（3 秒节流，无需重启），也可 `curl -X POST http://localhost:5050/api/config/reload` 手动触发。
 
-> 💡 修改配置文件后无需重启服务：`curl -X POST http://localhost:5050/api/config/reload`
-> 前端配置管理页面支持 `.env` / `.env.local` 双标签编辑。
+> 💡 前端「设置」页为固定表单（43 项、7 个分组），修改后点击保存立即生效，无需重启服务。
 
 ### 搜索引擎
 
@@ -156,7 +159,7 @@ uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 | `LOG_LEVEL` | `INFO` | 日志级别 |
 | `AGENT_CONCURRENCY` | `3` | 批量转换并发数 |
 | `ICP_THREADS` | `2` | ICP 查询并发数 |
-| `AIZHAN_COOKIE` | — | 爱站 Cookie |
+| `AIZHAN_COOKIE` | — | 爱站 Cookie（ICP 备用查询源） |
 | `HOST` | `127.0.0.1` | Web 监听地址；无 `ADMIN_PASSWORD` 时请勿对外监听（Docker 容器内固定 `0.0.0.0`） |
 | `ADMIN_USERNAME` | `admin` | 管理员用户名 |
 | `ADMIN_PASSWORD` | （空） | 非空即启用 JWT 登录认证（推荐对外部署必设） |
@@ -207,31 +210,46 @@ escan pipeline categorized --region 北京            # 仅查北京
 
 **4 步流水线：** 资产收集 → Nuclei 扫描 → Host 提取 → ICP 备案查询
 
+### Pipeline — 资产库 ICP 补全
+
+```bash
+escan pipeline icp-enrich                    # 补全备案（默认：有漏洞且无备案的资产）
+escan pipeline icp-enrich --all              # 重查全部主机（不限定无备案）
+escan pipeline icp-enrich --no-vuln-only     # 包含无漏洞的资产
+escan pipeline icp-enrich --category 中间件  # 仅补全指定系统类型
+escan pipeline icp-enrich --province 北京    # 仅补全指定备案省份
+escan pipeline icp-enrich --limit 500        # 最多处理 500 个主机
+escan pipeline icp-enrich --resume           # 从断点续跑（范围参数自动恢复）
+```
+
+查询策略：IPv4 先用 **ip138** 反查域名，再对每个域名走内置 **icp_query**（工信部官方）；域名资产直接查；子域名无结果自动回退根域；全部失败用**爱站**兜底。
+
 ### Server — Web 服务
 
 ```bash
-# 本地开发
-uvicorn escan.web.app:app --host 0.0.0.0 --port 5050
-
-# 启动器
+# 启动器（后端 + Vite 开发服务器）
 uv run escan server
+
+# 仅后端
+uvicorn escan.web.app:app --host 0.0.0.0 --port 5050
 ```
 
 ---
 
 ## 🖥️ Web Dashboard
 
-前端基于 **React + TypeScript + Vite**，后端 FastAPI 单端口托管。
+前端基于 **React + TypeScript + Vite**（Tailwind v4 + shadcn/ui，深色主题），后端 FastAPI 单端口托管。
 
 | 模块 | 说明 |
 |---|---|
-| **Dashboard** | 统计概览：任务数、漏洞数、资产数 |
-| **模板库** | 浏览/筛选/搜索 Nuclei 模板，查看资产、命中、ICP 统计 |
-| **扫描任务** | 启动扫描（类型/引擎/地域/资产数）、实时日志 SSE 推送、进度显示 |
+| **仪表盘** | 统计概览：任务数、漏洞数、资产数 |
+| **模板库** | 浏览/筛选/搜索 Nuclei 模板，查看资产、命中、ICP 统计与详情 |
+| **扫描任务** | 启动扫描（类型/引擎/地域/资产数）、实时日志 SSE 推送、停止/继续、进度显示 |
 | **漏洞总览** | 跨模板漏洞表，ICP 备案关联，CSV 导出 |
-| **ICP 查询** | 输入域名或单位名，调用 MIIT 官方 API |
+| **资产库** | 按系统类型 / 备案省份 / 是否有备案 / 是否有漏洞筛选；主机端口明细；ICP 补全任务 |
+| **ICP 查询** | 输入域名或单位名，调用内置 icp_query（工信部官方） |
 | **代理池管理** | 添加/删除/测试代理，批量验证添加，各组件独立开关 |
-| **配置管理** | `.env` + `.env.local` 双标签在线编辑，保存后热重载 |
+| **设置** | 固定表单（43 项 7 分组），保存即生效 |
 | **实时日志** | 扫描过程中各步骤实时推送至浏览器 |
 
 ---
@@ -278,7 +296,7 @@ docker-compose.yml
 
 ## 🗄️ 数据库
 
-### Schema 迁移（v0 → v7）
+### Schema 迁移（v0 → v10）
 
 | v | 内容 |
 |---|------|
@@ -289,23 +307,26 @@ docker-compose.yml
 | 5 | scan_logs 实时日志 |
 | 6 | icp_results 增加 template_id + asset_id 直接关联 |
 | 7 | dedup query 索引优化 |
+| 8 | 热查询路径组合索引 |
+| 9 | 资产库：asset_library 表 + category / icp_province 分类字段 |
+| 10 | 移除无消费方的物化视图（大表连接爆炸） |
 
 ### 初始化
 
 ```bash
 # 查看当前状态
-python scripts/init_db.py --status
+uv run python scripts/init_db.py --status
 
 # 首次初始化
-python scripts/init_db.py --create
+uv run python scripts/init_db.py --create
 
 # 删除重建
-python scripts/init_db.py --drop
+uv run python scripts/init_db.py --drop
 ```
 
 ### 表结构
 
-13 张表 + 3 个物化视图：
+14 张表（物化视图已全部移除）：
 
 ```
 poc_templates ──── 模板库
@@ -314,6 +335,7 @@ discovered_assets  发现资产
 scan_results ───── Nuclei 命中
 host_results ───── 提取的主机/域名
 icp_results ────── ICP 备案
+asset_library ──── 资产库（聚合视图，host+port+scheme 唯一）
 query_cache ────── 查询缓存
 dedup_index ────── AI 去重索引
 scan_logs ──────── 扫描实时日志
@@ -328,7 +350,7 @@ global_url_registry ─  URL 注册表
 ## 📁 项目结构
 
 ```
-tools/
+escan/
 ├── escan/
 │   ├── config.py              # 集中配置（热重载支持）
 │   ├── cli.py                 # CLI 入口
@@ -343,14 +365,16 @@ tools/
 │   │   ├── fofa.py            # FOFA 查询
 │   │   ├── hunter.py          # Hunter 查询
 │   │   ├── nuclei.py          # Nuclei 扫描调用
-│   │   ├── icp.py             # ICP 查询（爱站）
-│   │   ├── miit_icp.py        # MIIT 官方 ICP
+│   │   ├── icp.py             # ip138 反查 + 爱站兜底
+│   │   ├── icp_enrich.py      # 资产库 ICP 补全（断点续跑）
+│   │   ├── icp_query/         # 内置 ICP 查询引擎（ymicp，工信部官方）
+│   │   ├── miit_icp.py        # MIIT 官方 ICP 封装
 │   │   ├── cache.py           # 增量缓存
 │   │   └── checkpoint.py      # 断点续扫
 │   ├── database/              # 数据访问层
-│   │   ├── models.py          # DDL + 7 版迁移
+│   │   ├── models.py          # DDL + 10 版迁移
 │   │   ├── dao.py             # CRUD 操作
-│   │   └── connection.py      # 连接池
+│   │   └── connection.py      # 连接池（自愈）
 │   ├── utils/
 │   │   ├── network.py         # IP/YAML/FOFA 解析
 │   │   ├── proxy.py           # 代理池
@@ -359,13 +383,16 @@ tools/
 │       ├── app.py             # 应用入口 + 前端静态托管
 │       ├── routes.py          # REST + SSE 路由
 │       ├── models.py          # Pydantic 模型
+│       ├── auth.py            # JWT 认证
 │       ├── sse.py             # SSE 事件流管理器
+│       ├── settings_fields.py # 设置页固定表单字段定义
 │       └── launcher.py        # 启动器
 ├── frontend/                  # React + TypeScript + Vite
 │   ├── src/
-│   │   ├── pages/             # Dashboard / Scan / Config / Proxy 等
-│   │   ├── components/        # 复用组件
-│   │   ├── hooks/             # useSSE / useSSELogs
+│   │   ├── pages/             # Dashboard / Templates / Scan / Vulnerabilities /
+│   │   │                      # AssetLibrary / AssetDetail / Proxy / Settings / Login
+│   │   ├── components/        # shadcn/ui 复用组件
+│   │   ├── hooks/             # useSSE / useSSELogs / useSSEStream
 │   │   ├── services/api.ts    # API 调用
 │   │   └── types/index.ts     # TypeScript 类型定义
 │   └── package.json
@@ -388,15 +415,29 @@ tools/
 |------|------|------|
 | `GET` | `/api/stats` | 仪表盘统计 |
 | `GET` | `/api/templates` | 模板列表 |
+| `GET` | `/api/templates/{id}` | 模板详情（含 urls/domains/icp/vulns 子资源） |
+| `GET` | `/api/tasks` | 扫描任务列表 |
 | `POST` | `/api/scans` | 触发扫描 |
+| `POST` | `/api/scans/{id}/stop` | 停止任务 |
+| `POST` | `/api/scans/{id}/resume` | 继续已停止的任务（ICP 补全走断点续跑） |
 | `GET` | `/api/scans/{id}/stream` | SSE 进度流 |
 | `GET` | `/api/scans/{id}/logs/stream` | SSE 日志流 |
 | `GET` | `/api/scans/{id}/logs` | 历史日志 |
-| `GET` | `/api/config?source=env|local` | 读取配置 |
-| `PUT` | `/api/config?source=env|local` | 保存配置 |
-| `POST` | `/api/config/reload` | 热重载配置 |
+| `POST` | `/api/icp/query` | 域名/单位名 ICP 查询（内置 icp_query） |
+| `POST` | `/api/icp/enrich` | 启动资产库 ICP 补全（默认仅无备案 + 有漏洞，支持分类/省份/数量过滤） |
+| `GET` | `/api/assets` | 资产库列表（分类/省份/备案/漏洞筛选） |
+| `GET` | `/api/assets/stats` | 资产库统计 |
+| `GET` | `/api/assets/export` | 资产库 CSV 导出 |
+| `POST` | `/api/assets/refresh` | 重建资产库聚合 |
+| `GET` | `/api/vulnerabilities` | 漏洞列表（ICP 关联） |
+| `GET` | `/api/vulnerabilities/export` | 漏洞 CSV 导出 |
+| `GET` | `/api/settings/meta` | 设置页字段元数据（固定表单） |
+| `GET` / `PUT` | `/api/settings` | 读取 / 保存设置（保存即生效） |
+| `GET` / `PUT` | `/api/config?source=env\|local` | 配置文件原始读写（脱敏） |
+| `POST` | `/api/config/reload` | 手动热重载配置 |
 | `GET` | `/api/proxy/status` | 代理池状态 |
 | `POST` | `/api/proxy/add` | 添加代理 |
+| `POST` | `/api/proxy/test` | 测试代理 |
 | `POST` | `/api/proxy/batch-test` | 批量测试代理 |
 | `POST` | `/api/proxy/batch-add` | 批量添加代理 |
 | `PUT` | `/api/proxy/toggle` | 组件代理开关 |
