@@ -1,8 +1,10 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
-  getProxyStatus, testProxy, addProxy, removeProxy, updateProxyToggles,
+  testProxy, addProxy, removeProxy, updateProxyToggles,
   batchTestProxies, batchAddProxies,
 } from '../services/api';
+import { useProxyStatus } from '../hooks/queries';
 import { useToast } from '../components/toastContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -26,7 +28,7 @@ import {
   CheckCircle2, XCircle, Loader2, Save, ListChecks,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { ProxyStatusResponse, ProxyBatchTestResult } from '../types';
+import type { ProxyBatchTestResult } from '../types';
 
 type ToggleKey = 'fofa' | 'hunter' | 'nuclei' | 'icp' | 'deepseek';
 type ToggleState = Record<ToggleKey, boolean>;
@@ -45,8 +47,9 @@ const TOGGLE_ITEMS: { key: ToggleKey; label: string; desc: string }[] = [
 
 export default function Proxy() {
   const { showToast } = useToast();
-  const [status, setStatus] = useState<ProxyStatusResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  // 状态走 TanStack Query（变更后自动失效刷新）；开关保留本地编辑态
+  const { data: status, isLoading } = useProxyStatus();
+  const qc = useQueryClient();
   const [addUrl, setAddUrl] = useState('');
   const [testing, setTesting] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<Record<string, { ok: boolean; ms: number; error?: string }>>({});
@@ -56,20 +59,12 @@ export default function Proxy() {
   const [batchTesting, setBatchTesting] = useState(false);
   const [batchAdding, setBatchAdding] = useState(false);
   const [batchResults, setBatchResults] = useState<ProxyBatchTestResult[] | null>(null);
-  const [toggles, setToggles] = useState<ToggleState>(TOGGLE_DEFAULTS);
+  const [toggles, setToggles] = useState<ToggleState | null>(null);
+  const togglesBase = toggles ?? status?.toggles ?? TOGGLE_DEFAULTS;
   const [saving, setSaving] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const s = await getProxyStatus();
-      setStatus(s);
-      setToggles(s.toggles ?? TOGGLE_DEFAULTS);
-    } catch { /*  */}
-    setLoading(false);
-  }, []);
-
-  // 微任务延迟执行：避免在 effect 体内同步 setState（React 19 lint 规则）
-  useEffect(() => { void Promise.resolve().then(load); }, [load]);
+  const invalidateProxy = () =>
+    qc.invalidateQueries({ queryKey: ['proxy', 'status'] });
 
   const handleAdd = async () => {
     const url = addUrl.trim();
@@ -78,7 +73,7 @@ export default function Proxy() {
       await addProxy(url);
       showToast('代理已添加', 'success');
       setAddUrl('');
-      load();
+      invalidateProxy();
     } catch (e) {
       showToast(`添加失败: ${e instanceof Error ? e.message : e}`, 'error');
     }
@@ -88,7 +83,7 @@ export default function Proxy() {
     try {
       await removeProxy(url);
       showToast('代理已删除', 'success');
-      load();
+      invalidateProxy();
     } catch (e) {
       showToast(`删除失败: ${e instanceof Error ? e.message : e}`, 'error');
     }
@@ -115,11 +110,12 @@ export default function Proxy() {
     setSaving(true);
     try {
       const body: Record<string, boolean | null> = {};
-      for (const [k, v] of Object.entries(toggles)) {
+      for (const [k, v] of Object.entries(togglesBase)) {
         body[k] = v;
       }
       await updateProxyToggles(body);
       showToast('开关已保存', 'success');
+      invalidateProxy();
     } catch (e) {
       showToast(`保存失败: ${e instanceof Error ? e.message : e}`, 'error');
     }
@@ -154,14 +150,14 @@ export default function Proxy() {
       showToast(r.message, r.added > 0 ? 'success' : 'info');
       setBatchInput('');
       setBatchResults(null);
-      load();
+      invalidateProxy();
     } catch (e) {
       showToast(`批量添加失败: ${e instanceof Error ? e.message : e}`, 'error');
     }
     setBatchAdding(false);
   };
 
-  if (loading) {
+  if (isLoading) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-40 w-full" />
@@ -440,8 +436,8 @@ export default function Proxy() {
                   <div className="text-xs text-muted-foreground">{item.desc}</div>
                 </div>
                 <Switch
-                  checked={toggles[item.key]}
-                  onCheckedChange={(checked) => setToggles(prev => ({ ...prev, [item.key]: checked }))}
+                  checked={togglesBase[item.key]}
+                  onCheckedChange={(checked) => setToggles(prev => ({ ...(prev ?? TOGGLE_DEFAULTS), [item.key]: checked }))}
                 />
               </div>
             ))}

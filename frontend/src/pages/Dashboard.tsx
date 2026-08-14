@@ -1,13 +1,5 @@
-import { useEffect, useState } from 'react';
-import {
-  FileCode2,
-  ListChecks,
-  Globe,
-  Bug,
-  Server,
-  BadgeCheck,
-} from 'lucide-react';
-import { getStats, getSeverity } from '../services/api';
+import { FileCode2, ListChecks, Globe, Bug, Server, BadgeCheck } from 'lucide-react';
+import { useSeverity, useStats } from '../hooks/queries';
 import StatsCard from '../components/StatsCard';
 import SeverityChart from '../components/SeverityChart';
 import { Card, CardContent } from '@/components/ui/card';
@@ -22,7 +14,6 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatShortDate } from '../utils/format';
-import type { StatsResponse } from '../types';
 
 interface RecentTask {
   taskId: string;
@@ -42,25 +33,10 @@ function toRecentTask(raw: Record<string, unknown>): RecentTask {
 }
 
 export default function Dashboard() {
-  const [stats, setStats] = useState<StatsResponse | null>(null);
-  const [severity, setSeverity] = useState<Record<string, number>>({});
-  const [loading, setLoading] = useState(true);
-
-  // 微任务延迟执行：避免在 effect 体内同步 setState（React 19 lint 规则）
-  useEffect(() => {
-    void Promise.resolve().then(async () => {
-      try {
-        const [statsRes, severityRes] = await Promise.allSettled([
-          getStats(),
-          getSeverity(),
-        ]);
-        if (statsRes.status === 'fulfilled') setStats(statsRes.value);
-        if (severityRes.status === 'fulfilled') setSeverity(severityRes.value);
-      } finally {
-        setLoading(false);
-      }
-    });
-  }, []);
+  // 统计与严重级别分布均走 TanStack Query
+  const { data: stats, isLoading } = useStats();
+  const { data: severityData } = useSeverity();
+  const severity = severityData ?? {};
 
   const recentTasks = (stats?.recent_tasks ?? []).slice(0, 5).map(toRecentTask);
 
@@ -69,7 +45,7 @@ export default function Dashboard() {
       <h1 className="text-xl font-semibold">仪表盘</h1>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {loading ? (
+        {isLoading ? (
           Array.from({ length: 6 }).map((_, index) => (
             <Card key={index}>
               <CardContent className="flex items-center gap-4">

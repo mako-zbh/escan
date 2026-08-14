@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  getIntelStats, getIntelEntries, startIntelSync,
-  getIntelSyncStatus, reviewIntelEntry,
-} from '../services/api';
-import type { IntelEntry, IntelSyncStatusResponse } from '../types';
+  useIntelStats, useIntelEntries, useIntelSync, useIntelSyncStatus,
+  useReviewIntelEntry,
+} from '../hooks/queries';
+import type { IntelEntry } from '../types';
 import { useToast } from '../components/toastContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,109 +36,62 @@ const DEFAULT_SOURCES = 'official,md-dir';
 
 export default function Intel() {
   const { showToast } = useToast();
-  const [stats, setStats] = useState<Record<string, number>>({});
-  const [entries, setEntries] = useState<IntelEntry[]>([]);
-  const [total, setTotal] = useState(0);
   const [statusFilter, setStatusFilter] = useState('pending');
-  const [loading, setLoading] = useState(true);
 
   const [source, setSource] = useState(DEFAULT_SOURCES);
   const [limit, setLimit] = useState('');
   const [dryRun, setDryRun] = useState(false);
   const [backfillAi, setBackfillAi] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
-  const [syncing, setSyncing] = useState(false);
 
-  const [syncTask, setSyncTask] = useState<IntelSyncStatusResponse | null>(null);
-  const [acting, setActing] = useState<number | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // 查询层：统计/条目（TanStack Query 缓存）
+  const { data: statsData, refetch: refetchStats } = useIntelStats();
+  const stats = statsData?.counts ?? {};
+  const { data: entriesData, isLoading, refetch: refetchEntries } = useIntelEntries({
+    status: statusFilter, limit: 100,
+  });
+  const entries = entriesData?.items ?? [];
+  const total = entriesData?.total ?? 0;
 
-  const loadStats = useCallback(async () => {
-    try {
-      const res = await getIntelStats();
-      setStats(res.counts);
-    } catch { /* 统计失败不阻塞列表 */ }
-  }, []);
+  // 同步任务：mutation 启动 → useIntelSyncStatus 2s 轮询 → 结束收尾
+  const [syncTaskId, setSyncTaskId] = useState<string | null>(null);
+  const syncM = useIntelSync();
+  const { data: syncTask } = useIntelSyncStatus(syncTaskId);
+  const reviewM = useReviewIntelEntry();
 
-  const loadEntries = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await getIntelEntries({ status: statusFilter, limit: 100 });
-      setEntries(res.items);
-      setTotal(res.total);
-    } catch (e) {
-      showToast(`加载失败: ${e instanceof Error ? e.message : String(e)}`, 'error');
-    } finally {
-      setLoading(false);
+  useEffect(() => {
+    if (syncTask && ['completed', 'failed', 'stopped'].includes(syncTask.status)) {
+      void Promise.resolve().then(() => setSyncTaskId(null));
+      refetchStats();
+      refetchEntries();
+      showToast(
+        syncTask.status === 'completed' ? '情报同步完成' : `情报同步结束: ${syncTask.status}`,
+        syncTask.status === 'completed' ? 'success' : 'error',
+      );
     }
-  }, [statusFilter, showToast]);
-
-  useEffect(() => { void Promise.resolve().then(loadStats); }, [loadStats]);
-  useEffect(() => { void Promise.resolve().then(loadEntries); }, [loadEntries]);
-
-  useEffect(() => () => {
-    if (pollRef.current) clearInterval(pollRef.current);
-  }, []);
-
-  const stopPolling = () => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-  };
-
-  const pollSync = useCallback((taskId: string) => {
-    stopPolling();
-    pollRef.current = setInterval(async () => {
-      try {
-        const res = await getIntelSyncStatus(taskId);
-        setSyncTask(res);
-        if (res.status === 'completed' || res.status === 'failed' || res.status === 'stopped') {
-          stopPolling();
-          setSyncing(false);
-          loadStats();
-          loadEntries();
-          showToast(
-            res.status === 'completed' ? '情报同步完成' : `情报同步结束: ${res.status}`,
-            res.status === 'completed' ? 'success' : 'error',
-          );
-        }
-      } catch {
-        stopPolling();
-        setSyncing(false);
-      }
-    }, 2000);
-  }, [loadStats, loadEntries, showToast]);
+  }, [syncTask, refetchStats, refetchEntries, showToast]);
 
   const handleSync = async () => {
-    setSyncing(true);
-    setSyncTask(null);
     try {
-      const res = await startIntelSync({
+      const res = await syncM.mutateAsync({
         source,
         limit: limit ? Number(limit) : undefined,
         dry_run: dryRun,
         backfill_ai: backfillAi,
         auto_approve: autoApprove,
       });
-      pollSync(res.task_id);
+      setSyncTaskId(res.task_id);
     } catch (e) {
-      setSyncing(false);
       showToast(`启动失败: ${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   };
 
   const handleReview = async (entry: IntelEntry, action: 'approve' | 'reject') => {
-    setActing(entry.id);
     try {
-      const res = await reviewIntelEntry(entry.id, action);
+      const res = await reviewM.mutateAsync({ id: entry.id, action });
       showToast(res.message || (action === 'approve' ? '已入库' : '已丢弃'), 'success');
     } catch (e) {
       showToast(`${action === 'approve' ? '入库' : '丢弃'}失败: ${e instanceof Error ? e.message : String(e)}`, 'error');
-    } finally {
-      setActing(null);
-      loadStats();
-      loadEntries();
     }
   };
 
@@ -148,7 +101,7 @@ export default function Intel() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">情报源</h1>
-        <Button variant="outline" size="sm" onClick={() => { loadStats(); loadEntries(); }}>
+        <Button variant="outline" size="sm" onClick={() => { refetchStats(); refetchEntries(); }}>
           <RefreshCw className="size-4" /> 刷新
         </Button>
       </div>
@@ -199,9 +152,9 @@ export default function Intel() {
               value={limit}
               onChange={(e) => setLimit(e.target.value)}
             />
-            <Button onClick={handleSync} disabled={syncing}>
-              {syncing ? <LoaderCircle className="size-4 animate-spin" /> : <DownloadCloud className="size-4" />}
-              {syncing ? '同步中...' : '开始同步'}
+            <Button onClick={handleSync} disabled={syncM.isPending || running}>
+              {(syncM.isPending || running) ? <LoaderCircle className="size-4 animate-spin" /> : <DownloadCloud className="size-4" />}
+              {(syncM.isPending || running) ? '同步中...' : '开始同步'}
             </Button>
           </div>
           <div className="flex flex-wrap gap-5">
@@ -257,7 +210,7 @@ export default function Intel() {
           </Select>
         </CardHeader>
         <CardContent>
-          {loading ? (
+          {isLoading ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
               <LoaderCircle className="size-4 animate-spin" /> 加载中...
             </p>
@@ -306,17 +259,17 @@ export default function Intel() {
                           <div className="flex gap-1.5">
                             <Button
                               size="sm" variant="outline"
-                              disabled={acting === entry.id}
+                              disabled={reviewM.isPending}
                               onClick={() => handleReview(entry, 'approve')}
                             >
-                              {acting === entry.id
+                              {reviewM.isPending
                                 ? <LoaderCircle className="size-3.5 animate-spin" />
                                 : <CheckCircle2 className="size-3.5" />}
                               入库
                             </Button>
                             <Button
                               size="sm" variant="ghost"
-                              disabled={acting === entry.id}
+                              disabled={reviewM.isPending}
                               onClick={() => handleReview(entry, 'reject')}
                             >
                               <XCircle className="size-3.5" /> 丢弃

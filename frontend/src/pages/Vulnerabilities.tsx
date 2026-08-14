@@ -1,9 +1,9 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
-import { getVulnerabilities, downloadVulnerabilitiesExport } from '../services/api';
+import { useState } from 'react';
+import { downloadVulnerabilitiesExport } from '../services/api';
+import { useVulnerabilities } from '../hooks/queries';
 import FilterBar from '../components/FilterBar';
 import Pagination from '../components/Pagination';
 import { severityBadgeClass, formatDateTime } from '../utils/format';
-import type { VulnerabilityItem } from '../types';
 import {
   Table,
   TableHeader,
@@ -22,37 +22,18 @@ const PAGE_SIZE = 40;
 const COLUMN_COUNT = 7;
 
 export default function Vulnerabilities() {
-  const [items, setItems] = useState<VulnerabilityItem[]>([]);
-  const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
   const [severity, setSeverity] = useState('');
   const [hasIcp, setHasIcp] = useState('');
-  const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [error, setError] = useState('');
-  const seqRef = useRef(0);
 
-  const fetchData = useCallback(async () => {
-    const seq = ++seqRef.current; // 防竞态：过期响应直接丢弃
-    setLoading(true);
-    setError('');
-    try {
-      const res = await getVulnerabilities({ limit: PAGE_SIZE, offset, search, severity, has_icp: hasIcp });
-      if (seq !== seqRef.current) return;
-      setItems(res.items);
-      setTotal(res.total);
-    } catch (e) {
-      if (seq === seqRef.current) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    } finally {
-      if (seq === seqRef.current) setLoading(false);
-    }
-  }, [offset, search, severity, hasIcp]);
-
-  // 微任务延迟执行：避免在 effect 体内同步 setState（React 19 lint 规则）
-  useEffect(() => { void Promise.resolve().then(fetchData); }, [fetchData]);
+  // TanStack Query：参数进 queryKey，缓存层天然防竞态（替代 seqRef）
+  const {
+    data, isLoading, error,
+  } = useVulnerabilities({ limit: PAGE_SIZE, offset, search, severity, has_icp: hasIcp });
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
 
   const handleExport = async () => {
     setExporting(true);
@@ -105,10 +86,10 @@ export default function Vulnerabilities() {
               {error ? (
                 <TableRow>
                   <TableCell colSpan={COLUMN_COUNT} className="h-24 text-center text-destructive">
-                    加载失败: {error}
+                    加载失败: {error instanceof Error ? error.message : String(error)}
                   </TableCell>
                 </TableRow>
-              ) : loading ? (
+              ) : isLoading ? (
                 Array.from({ length: 5 }).map((_, i) => (
                   <TableRow key={i}>
                     <TableCell colSpan={COLUMN_COUNT} className="p-0">

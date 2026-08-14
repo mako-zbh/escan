@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Save, RotateCcw } from 'lucide-react';
-import { getSettingsMeta, getSettings, saveSettings } from '../services/api';
+import { useSaveSettings, useSettingsMeta, useSettingsValues } from '../hooks/queries';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,45 +11,38 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '../components/toastContext';
-import type { SettingsFieldMeta, SettingsMetaResponse } from '../types';
+import type { SettingsFieldMeta } from '../types';
 
 export default function Settings() {
   const { showToast } = useToast();
-  const [meta, setMeta] = useState<SettingsMetaResponse | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [loaded, setLoaded] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
+  // 元数据与当前值走 TanStack Query；表单编辑态保持本地（dirty 对比语义不变）
+  const { data: meta } = useSettingsMeta();
+  const { data: valuesData } = useSettingsValues();
+  const saveM = useSaveSettings();
+  const [values, setValues] = useState<Record<string, string>>(valuesData?.values ?? {});
+  const [loaded, setLoaded] = useState<Record<string, string> | null>(null);
 
-  useEffect(() => {
-    void Promise.resolve().then(async () => {
-      try {
-        const [metaRes, valuesRes] = await Promise.all([getSettingsMeta(), getSettings()]);
-        setMeta(metaRes);
-        setValues(valuesRes.values);
-        setLoaded(valuesRes.values);
-      } catch {
-        // 加载失败保持空表单
-      }
-    });
-  }, []);
+  // 查询结果到达后初始化编辑态（仅一次；loaded 保存的是上次保存/加载的基准）
+  const base = loaded ?? valuesData?.values ?? {};
+  const initValues = valuesData?.values ?? {};
+  if (Object.keys(values).length === 0 && Object.keys(initValues).length > 0) {
+    setValues(initValues);
+  }
 
-  const dirty = Object.keys(values).some((k) => values[k] !== loaded[k]);
+  const dirty = Object.keys(values).some((k) => values[k] !== base[k]);
 
   const handleSave = async () => {
-    setSaving(true);
     try {
-      const res = await saveSettings(values);
+      const res = await saveM.mutateAsync(values);
       setLoaded({ ...values });
       showToast(`已保存并生效（${res.updated} 项）`, 'success');
     } catch (e) {
       showToast(`保存失败: ${e instanceof Error ? e.message : String(e)}`, 'error');
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleReset = () => {
-    setValues({ ...loaded });
+    setValues({ ...base });
   };
 
   const renderField = (f: SettingsFieldMeta) => {
@@ -115,11 +108,11 @@ export default function Settings() {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={handleReset} disabled={!dirty || saving}>
+          <Button variant="outline" size="sm" onClick={handleReset} disabled={!dirty || saveM.isPending}>
             <RotateCcw className="size-4" /> 重置
           </Button>
-          <Button size="sm" onClick={handleSave} disabled={saving}>
-            <Save className="size-4" /> {saving ? '保存中...' : '保存并生效'}
+          <Button size="sm" onClick={handleSave} disabled={saveM.isPending}>
+            <Save className="size-4" /> {saveM.isPending ? '保存中...' : '保存并生效'}
           </Button>
         </div>
       </div>

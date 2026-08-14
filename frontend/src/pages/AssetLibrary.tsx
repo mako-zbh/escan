@@ -1,13 +1,15 @@
-import { Fragment, useEffect, useState, useCallback, useRef } from 'react';
+import { Fragment, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Globe, BadgeCheck, Boxes, RefreshCw, Download, ChevronDown,
   ChevronRight, ShieldAlert, Search, X, ScanSearch,
 } from 'lucide-react';
 import {
-  getAssets, getAssetStats, getAssetHostPorts, refreshAssets, getAssetsExportUrl,
-  startIcpEnrich,
+  getAssetHostPorts, getAssetsExportUrl,
 } from '../services/api';
+import {
+  useAssets, useAssetStats, useIcpEnrich, useRefreshAssets,
+} from '../hooks/queries';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -26,74 +28,44 @@ import {
 } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { severityBadgeClass, formatShortDate } from '../utils/format';
-import type { AssetItem, AssetStatsResponse } from '../types';
+import type { AssetItem } from '../types';
 
 const PAGE_SIZE = 50;
 
 export default function AssetLibrary() {
   const { showToast } = useToast();
-  const [stats, setStats] = useState<AssetStatsResponse | null>(null);
-  const [items, setItems] = useState<AssetItem[]>([]);
-  const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [category, setCategory] = useState('');
   const [province, setProvince] = useState('');
   const [hasIcp, setHasIcp] = useState('');
   const [vulnOnly, setVulnOnly] = useState(false);
   const [q, setQ] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState('');
   const [expandedHost, setExpandedHost] = useState<string | null>(null);
   const [hostPorts, setHostPorts] = useState<AssetItem[]>([]);
   const [enrichOpen, setEnrichOpen] = useState(false);
   const [enrichOnlyMissing, setEnrichOnlyMissing] = useState(true);
   const [enrichVulnOnly, setEnrichVulnOnly] = useState(true);
   const [enrichLimit, setEnrichLimit] = useState('');
-  const [enrichStarting, setEnrichStarting] = useState(false);
-  const seqRef = useRef(0);
 
-  const loadAssets = useCallback(async () => {
-    const seq = ++seqRef.current;
-    setLoading(true);
-    setError('');
-    try {
-      const res = await getAssets({
-        limit: PAGE_SIZE, offset, category, icp_province: province,
-        has_icp: hasIcp, vuln_only: vulnOnly, q,
-      });
-      if (seq !== seqRef.current) return;
-      setItems(res.items);
-      setTotal(res.total);
-    } catch (e) {
-      if (seq === seqRef.current) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    } finally {
-      if (seq === seqRef.current) setLoading(false);
-    }
-  }, [offset, category, province, hasIcp, vulnOnly, q]);
-
-  const loadStats = useCallback(async () => {
-    try {
-      setStats(await getAssetStats());
-    } catch {
-      // 统计失败不阻塞列表
-    }
-  }, []);
-
-  useEffect(() => { void Promise.resolve().then(loadAssets); }, [loadAssets]);
-  useEffect(() => { void Promise.resolve().then(loadStats); }, [loadStats]);
+  // TanStack Query：列表/统计 + 变更后失效
+  const {
+    data, isLoading, error,
+  } = useAssets({
+    limit: PAGE_SIZE, offset, category, icp_province: province,
+    has_icp: hasIcp, vuln_only: vulnOnly, q,
+  });
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const { data: statsData } = useAssetStats();
+  const stats = statsData ?? null;
+  const refreshM = useRefreshAssets();
+  const enrichM = useIcpEnrich();
 
   const handleRefresh = async () => {
-    setRefreshing(true);
     try {
-      await refreshAssets();
-      await Promise.all([loadAssets(), loadStats()]);
+      await refreshM.mutateAsync();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRefreshing(false);
+      showToast(`刷新失败: ${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   };
 
@@ -120,9 +92,8 @@ export default function AssetLibrary() {
   };
 
   const handleEnrich = async () => {
-    setEnrichStarting(true);
     try {
-      const res = await startIcpEnrich({
+      const res = await enrichM.mutateAsync({
         only_missing: enrichOnlyMissing,
         vuln_only: enrichVulnOnly,
         category,
@@ -133,8 +104,6 @@ export default function AssetLibrary() {
       setEnrichOpen(false);
     } catch (e) {
       showToast(`启动失败: ${e instanceof Error ? e.message : String(e)}`, 'error');
-    } finally {
-      setEnrichStarting(false);
     }
   };
 
@@ -150,8 +119,8 @@ export default function AssetLibrary() {
           <Button variant="outline" size="sm" onClick={() => setEnrichOpen(true)}>
             <ScanSearch className="size-4" /> ICP 补全
           </Button>
-          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
-            <RefreshCw className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
+          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshM.isPending}>
+            <RefreshCw className={`size-4 ${refreshM.isPending ? 'animate-spin' : ''}`} />
             刷新
           </Button>
           <Button variant="outline" size="sm" asChild>
@@ -294,7 +263,7 @@ export default function AssetLibrary() {
         </CardContent>
       </Card>
 
-      {error && <p className="text-sm text-red-400">加载失败: {error}</p>}
+      {error && <p className="text-sm text-red-400">加载失败: {error instanceof Error ? error.message : String(error)}</p>}
 
       {/* ICP 补全对话框 */}
       <Dialog open={enrichOpen} onOpenChange={setEnrichOpen}>
@@ -343,8 +312,8 @@ export default function AssetLibrary() {
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setEnrichOpen(false)}>取消</Button>
-            <Button onClick={handleEnrich} disabled={enrichStarting}>
-              {enrichStarting ? '启动中...' : '启动补全'}
+            <Button onClick={handleEnrich} disabled={enrichM.isPending}>
+              {enrichM.isPending ? '启动中...' : '启动补全'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -366,15 +335,15 @@ export default function AssetLibrary() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {loading && Array.from({ length: 8 }).map((_, i) => (
+            {isLoading && Array.from({ length: 8 }).map((_, i) => (
               <TableRow key={i}>
                 <TableCell colSpan={8}><Skeleton className="h-6 w-full" /></TableCell>
               </TableRow>
             ))}
-            {!loading && items.length === 0 && (
+            {!isLoading && items.length === 0 && (
               <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground">暂无资产</TableCell></TableRow>
             )}
-            {!loading && items.map((a) => (
+            {!isLoading && items.map((a) => (
               <Fragment key={`${a.host}:${a.port}:${a.scheme}`}>
                 <TableRow>
                   <TableCell>

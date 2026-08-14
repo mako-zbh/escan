@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Globe, BadgeCheck, ShieldAlert } from 'lucide-react';
-import { getAssetDetail } from '../services/api';
+import { useAssetDetail } from '../hooks/queries';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -11,28 +10,12 @@ import {
   Table, TableHeader, TableBody, TableRow, TableHead, TableCell,
 } from '@/components/ui/table';
 import { severityBadgeClass, formatDateTime } from '../utils/format';
-import type { AssetDetail } from '../types';
 
 export default function AssetDetailPage() {
   const { host = '', port = '' } = useParams<{ host: string; port: string }>();
-  const [detail, setDetail] = useState<AssetDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!host || !port) return;
-    void Promise.resolve().then(async () => {
-      setLoading(true);
-      setError('');
-      try {
-        setDetail(await getAssetDetail(host, Number(port)));
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setLoading(false);
-      }
-    });
-  }, [host, port]);
+  const {
+    data: detail, isLoading: loading, error,
+  } = useAssetDetail(host, Number(port) || 0);
 
   if (loading) {
     return (
@@ -48,7 +31,7 @@ export default function AssetDetailPage() {
         <Button variant="ghost" size="sm" asChild>
           <Link to="/assets"><ArrowLeft className="size-4" /> 返回资产库</Link>
         </Button>
-        <p className="text-sm text-red-400">资产不存在或加载失败: {error}</p>
+        <p className="text-sm text-red-400">资产不存在或加载失败: {error instanceof Error ? error.message : String(error ?? '')}</p>
       </div>
     );
   }

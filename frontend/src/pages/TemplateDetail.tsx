@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import {
-  getTemplateDetail,
   getTemplateUrls,
   getTemplateDomains,
   getTemplateICP,
   getTemplateVulns,
 } from '../services/api';
+import { useTemplateDetail } from '../hooks/queries';
 import { severityBadgeClass, formatDateTime } from '../utils/format';
-import type { TemplateDetail, Asset, HostEntry, ICPResult, VulnResult } from '../types';
+import type { Asset, HostEntry, ICPResult, VulnResult } from '../types';
 import {
   Table,
   TableHeader,
@@ -50,18 +50,13 @@ function EmptyRow({ cols }: { cols: number }) {
 
 export default function TemplateDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const [detail, setDetail] = useState<TemplateDetail | null>(null);
+  const { data: detail } = useTemplateDetail(id ?? '');
   const [tab, setTab] = useState<Tab>('urls');
   const [urls, setUrls] = useState<Asset[]>([]);
   const [domains, setDomains] = useState<HostEntry[]>([]);
   const [icp, setIcp] = useState<ICPResult[]>([]);
   const [vulns, setVulns] = useState<VulnResult[]>([]);
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (!id) return;
-    getTemplateDetail(id).then(setDetail).catch(() => {});
-  }, [id]);
 
   useEffect(() => {
     if (!id) return;

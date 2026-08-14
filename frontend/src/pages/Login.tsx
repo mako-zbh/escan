@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useMutation } from '@tanstack/react-query';
 import { useToast } from '../components/toastContext';
 import { login } from '../services/api';
 import { Button } from '@/components/ui/button';
@@ -15,7 +16,10 @@ export default function Login() {
   const { showToast } = useToast();
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
+
+  const loginM = useMutation({
+    mutationFn: ({ u, p }: { u: string; p: string }) => login(u, p),
+  });
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -23,16 +27,14 @@ export default function Login() {
       showToast('请输入密码', 'error');
       return;
     }
-    setLoading(true);
     try {
-      const res = await login(username, password);
+      const res = await loginM.mutateAsync({ u: username, p: password });
       localStorage.setItem('escan_jwt', res.token);
       showToast('登录成功', 'success');
       navigate('/');
     } catch (err) {
       showToast(`登录失败: ${err instanceof Error ? err.message : err}`, 'error');
     }
-    setLoading(false);
   };
 
   return (
@@ -76,9 +78,9 @@ export default function Login() {
                 />
               </div>
             </div>
-            <Button type="submit" disabled={loading} className="w-full">
-              {loading && <Loader2 className="size-4 animate-spin" />}
-              {loading ? '登录中...' : '登录'}
+            <Button type="submit" disabled={loginM.isPending} className="w-full">
+              {loginM.isPending && <Loader2 className="size-4 animate-spin" />}
+              {loginM.isPending ? '登录中...' : '登录'}
             </Button>
           </form>
         </CardContent>

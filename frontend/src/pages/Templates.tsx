@@ -1,10 +1,9 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getTemplates } from '../services/api';
+import { useTemplates } from '../hooks/queries';
 import FilterBar from '../components/FilterBar';
 import Pagination from '../components/Pagination';
 import { severityBadgeClass } from '../utils/format';
-import type { TemplateItem } from '../types';
 import {
   Table,
   TableHeader,
@@ -22,36 +21,17 @@ const COLUMN_COUNT = 6;
 
 export default function Templates() {
   const navigate = useNavigate();
-  const [items, setItems] = useState<TemplateItem[]>([]);
-  const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
   const [severity, setSeverity] = useState('');
   const [hasIcp, setHasIcp] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const seqRef = useRef(0);
 
-  const fetchData = useCallback(async () => {
-    const seq = ++seqRef.current; // 防竞态：过期响应直接丢弃
-    setLoading(true);
-    setError('');
-    try {
-      const res = await getTemplates({ limit: PAGE_SIZE, offset, search, severity, has_icp: hasIcp });
-      if (seq !== seqRef.current) return;
-      setItems(res.items);
-      setTotal(res.total);
-    } catch (e) {
-      if (seq === seqRef.current) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    } finally {
-      if (seq === seqRef.current) setLoading(false);
-    }
-  }, [offset, search, severity, hasIcp]);
-
-  // 微任务延迟执行：避免在 effect 体内同步 setState（React 19 lint 规则）
-  useEffect(() => { void Promise.resolve().then(fetchData); }, [fetchData]);
+  // TanStack Query：筛选/分页参数进 queryKey，过期响应由缓存层天然丢弃（替代 seqRef）
+  const {
+    data, isLoading, error,
+  } = useTemplates({ limit: PAGE_SIZE, offset, search, severity, has_icp: hasIcp });
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -86,10 +66,10 @@ export default function Templates() {
               {error ? (
                 <TableRow>
                   <TableCell colSpan={COLUMN_COUNT} className="h-24 text-center text-destructive">
-                    加载失败: {error}
+                    加载失败: {error instanceof Error ? error.message : String(error)}
                   </TableCell>
                 </TableRow>
-              ) : loading ? (
+              ) : isLoading ? (
                 Array.from({ length: 5 }).map((_, i) => (
                   <TableRow key={i}>
                     <TableCell colSpan={COLUMN_COUNT} className="p-0">

@@ -1,13 +1,13 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { Play } from 'lucide-react';
+import { getScanLogs } from '../services/api';
 import {
-  getTasks,
-  triggerScan,
-  stopScan,
-  resumeScan,
-  deleteScanTask,
-  getScanLogs,
-} from '../services/api';
+  useTasksWithPolling,
+  useStartScan,
+  useStopScan,
+  useResumeScan,
+  useDeleteScan,
+} from '../hooks/queries';
 import { useSSE } from '../hooks/useSSE';
 import { useSSELogs } from '../hooks/useSSELogs';
 import TaskTable from '../components/TaskTable';
@@ -28,14 +28,13 @@ import {
   SelectValue,
 } from '../components/ui/select';
 import { cn } from '@/lib/utils';
-import type { ScanTask, SSELogEvent } from '../types';
+import type { SSELogEvent } from '../types';
 
 type ScanType = 'categorized' | 'categorized-incremental';
 type Engine = 'fofa' | 'hunter';
 
 export default function Scan() {
   const { showToast } = useToast();
-  const [tasks, setTasks] = useState<ScanTask[]>([]);
   const [scanType, setScanType] = useState<ScanType>('categorized');
   const [engine, setEngine] = useState<Engine>('fofa');
   const [poc, setPoc] = useState('');
@@ -46,7 +45,11 @@ export default function Scan() {
   const [logViewerTask, setLogViewerTask] = useState<string | null>(null);
   const [logViewerLogs, setLogViewerLogs] = useState<SSELogEvent[]>([]);
 
-  // Polling / SSE
+  // 任务列表：TanStack Query + 有 running 任务时 5s 轮询
+  const { data: taskData, refetch: refetchTasks } = useTasksWithPolling(20, 0);
+  const tasks = taskData?.items ?? [];
+
+  // SSE 实时流（保持原样，不进缓存）
   const activeTask = tasks.find(t => t.status === 'running');
   // 日志实时流订阅目标：正在查看且仍在运行的任务优先
   // （修复多任务并存时查看非首个 running 任务日志不实时的问题），
@@ -56,28 +59,13 @@ export default function Scan() {
   const { data: progress, connected: progressConnected } = useSSE(activeTask?.task_id ?? null);
   const { logs: sseLogs, connected: sseConnected } = useSSELogs(liveLogTask);
 
-  const pollRef = useRef<ReturnType<typeof setInterval>>(undefined);
-
   // Confirm dialog
   const [confirm, setConfirm] = useState<{ title: string; message: string; action: () => void } | null>(null);
 
-  const loadTasks = useCallback(async () => {
-    try {
-      const res = await getTasks(20, 0);
-      setTasks(res.items);
-    } catch { /* ignore */ }
-  }, []);
-
-  // 微任务延迟执行：避免在 effect 体内同步 setState（React 19 lint 规则）
-  useEffect(() => { void Promise.resolve().then(loadTasks); }, [loadTasks]);
-
-  // Poll tasks every 5s when there are running tasks
-  useEffect(() => {
-    if (tasks.some(t => t.status === 'running')) {
-      pollRef.current = setInterval(loadTasks, 5000);
-      return () => clearInterval(pollRef.current);
-    }
-  }, [tasks, loadTasks]);
+  const startScan = useStartScan();
+  const stopScanM = useStopScan();
+  const resumeScanM = useResumeScan();
+  const deleteScanM = useDeleteScan();
 
   const handleScanTypeChange = (value: string) => {
     setScanType(value === 'categorized-incremental' ? 'categorized-incremental' : 'categorized');
@@ -89,7 +77,7 @@ export default function Scan() {
 
   const handleTrigger = async () => {
     try {
-      const res = await triggerScan({
+      const res = await startScan.mutateAsync({
         type: scanType,
         engine,
         poc: poc || undefined,
@@ -97,7 +85,6 @@ export default function Scan() {
         size: parseInt(assetSize, 10) || 100,
       });
       showToast(`扫描已启动: ${res.task_id.slice(-8)}`, 'success');
-      loadTasks();
     } catch (e) {
       showToast(`启动失败: ${e instanceof Error ? e.message : e}`, 'error');
     }
@@ -105,27 +92,36 @@ export default function Scan() {
 
   const handleStop = (taskId: string) => {
     setConfirm({ title: '停止扫描', message: `确认停止任务 ${taskId.slice(-8)}？`, action: async () => {
-      await stopScan(taskId);
-      showToast('扫描已停止', 'info');
-      loadTasks();
+      try {
+        await stopScanM.mutateAsync(taskId);
+        showToast('扫描已停止', 'info');
+      } catch (e) {
+        showToast(`停止失败: ${e instanceof Error ? e.message : e}`, 'error');
+      }
       setConfirm(null);
     }});
   };
 
   const handleResume = (taskId: string) => {
     setConfirm({ title: '继续扫描', message: `确认继续任务 ${taskId.slice(-8)}？`, action: async () => {
-      await resumeScan(taskId);
-      showToast('扫描已恢复', 'info');
-      loadTasks();
+      try {
+        await resumeScanM.mutateAsync(taskId);
+        showToast('扫描已恢复', 'info');
+      } catch (e) {
+        showToast(`继续失败: ${e instanceof Error ? e.message : e}`, 'error');
+      }
       setConfirm(null);
     }});
   };
 
   const handleDelete = (taskId: string) => {
     setConfirm({ title: '删除任务', message: `确认删除任务 ${taskId.slice(-8)}？此操作不可恢复。`, action: async () => {
-      await deleteScanTask(taskId);
-      showToast('任务已删除', 'info');
-      loadTasks();
+      try {
+        await deleteScanM.mutateAsync(taskId);
+        showToast('任务已删除', 'info');
+      } catch (e) {
+        showToast(`删除失败: ${e instanceof Error ? e.message : e}`, 'error');
+      }
       setConfirm(null);
     }});
   };
@@ -145,6 +141,14 @@ export default function Scan() {
       }
     }
   };
+
+  // SSE 事件到达时顺带刷新任务列表（节流交给 query 的 refetchInterval）
+  useEffect(() => {
+    const running = taskData?.items.some(t => t.status === 'running') ?? false;
+    if (progress && !running) {
+      void Promise.resolve().then(() => refetchTasks());
+    }
+  }, [progress, taskData, refetchTasks]);
 
   // Sync SSE logs to log viewer when watching the live-log task
   useEffect(() => {
@@ -224,9 +228,9 @@ export default function Scan() {
                 title="每模板查询资产数量"
               />
             </div>
-            <Button onClick={handleTrigger}>
+            <Button onClick={handleTrigger} disabled={startScan.isPending}>
               <Play className="size-4" />
-              启动扫描
+              {startScan.isPending ? '启动中...' : '启动扫描'}
             </Button>
           </div>
         </CardContent>
