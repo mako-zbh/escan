@@ -135,8 +135,10 @@ def print_status():
 def main():
     args = sys.argv[1:]
 
-    if not DB_HOST or not DB_PASSWORD:
-        print("错误: 请在 .env 中配置 DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD")
+    # 密码可选：本地 trust 认证（Homebrew 默认，如 macOS 本机用户）无需密码；
+    # 远端/容器部署才需要 DB_PASSWORD（_connect 仅在非空时传入）
+    if not DB_HOST or not DB_NAME or not DB_USER:
+        print("错误: 请在 .env 中配置 DB_HOST/DB_NAME/DB_USER（DB_PASSWORD 按需）")
         sys.exit(1)
 
     if "--drop" in args:
