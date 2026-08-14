@@ -48,6 +48,7 @@ export default function AssetLibrary() {
   const [hostPorts, setHostPorts] = useState<AssetItem[]>([]);
   const [enrichOpen, setEnrichOpen] = useState(false);
   const [enrichOnlyMissing, setEnrichOnlyMissing] = useState(true);
+  const [enrichVulnOnly, setEnrichVulnOnly] = useState(true);
   const [enrichLimit, setEnrichLimit] = useState('');
   const [enrichStarting, setEnrichStarting] = useState(false);
   const seqRef = useRef(0);
@@ -123,6 +124,7 @@ export default function AssetLibrary() {
     try {
       const res = await startIcpEnrich({
         only_missing: enrichOnlyMissing,
+        vuln_only: enrichVulnOnly,
         category,
         province,
         limit: enrichLimit ? Number(enrichLimit) : undefined,
@@ -310,6 +312,13 @@ export default function AssetLibrary() {
                 onCheckedChange={(v) => setEnrichOnlyMissing(v === true)}
               />
               仅补全无备案的资产（推荐）
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={enrichVulnOnly}
+                onCheckedChange={(v) => setEnrichVulnOnly(v === true)}
+              />
+              仅查有漏洞的资产（默认，避免全库查询）
             </label>
             <div className="flex items-center gap-2 text-sm">
               <span className="shrink-0 text-muted-foreground">数量上限</span>

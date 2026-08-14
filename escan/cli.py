@@ -321,6 +321,7 @@ def cmd_pipeline_icp_enrich(args):
     setup_logging("escan")
     results = run_icp_enrich(
         only_missing=not getattr(args, "all", False),
+        vuln_only=not getattr(args, "no_vuln_only", False),
         category=getattr(args, "category", "") or "",
         province=getattr(args, "province", "") or "",
         limit=getattr(args, "limit", None),
@@ -473,6 +474,8 @@ def main():
     enrich_parser = pipe_sub.add_parser("icp-enrich", help="资产库 ICP 备案补全")
     enrich_parser.add_argument("--all", action="store_true",
                                help="重查全部主机（默认仅无备案的）")
+    enrich_parser.add_argument("--no-vuln-only", action="store_true",
+                               help="不过滤漏洞：包含无漏洞的资产（默认仅查有漏洞的主机）")
     enrich_parser.add_argument("--category", default="", help="仅补全指定系统类型")
     enrich_parser.add_argument("--province", default="", help="仅补全指定备案省份")
     enrich_parser.add_argument("--limit", type=int, default=None, help="最多处理主机数")

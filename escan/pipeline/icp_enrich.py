@@ -199,12 +199,14 @@ def _query_host_icp(host: str, session, stop_event: threading.Event | None = Non
 
 
 def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
+                   vuln_only: bool = True,
                    category: str = "", province: str = "",
                    limit: int | None = None,
                    stop_event: threading.Event | None = None,
                    resume: bool = False) -> dict:
     """执行资产库 ICP 补全，返回统计 dict。
 
+    默认范围：有漏洞命中且无备案的资产（vuln_only=True + only_missing=True）。
     进度写入 scan_logs + SSE（{task_id}:logs 通道），断点自动保存。
     """
     from ..database.connection import get_cursor
@@ -223,6 +225,7 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
         # 续跑恢复原始范围参数
         p = cp["params"]
         only_missing = p.get("only_missing", only_missing)
+        vuln_only = p.get("vuln_only", vuln_only)
         category = p.get("category", category)
         province = p.get("province", province)
         limit = p.get("limit", limit)
@@ -231,14 +234,15 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
 
     # 首轮保存时附带参数快照，供 --resume / 前端继续恢复范围
     cp.setdefault("params", {
-        "only_missing": only_missing, "category": category,
-        "province": province, "limit": limit,
+        "only_missing": only_missing, "vuln_only": vuln_only,
+        "category": category, "province": province, "limit": limit,
     })
 
     with get_cursor() as cur:
         if cur is not None:
             hosts = list_asset_library_hosts(
-                cur, only_missing=only_missing, category=category,
+                cur, only_missing=only_missing, vuln_only=vuln_only,
+                category=category,
                 province=province, limit=limit, exclude_hosts=processed,
             )
         else:
@@ -247,7 +251,7 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
 
     total = len(hosts)
     _log_event(task_id, "INFO",
-               f"ICP 补全开始：待查 {total} 个主机（仅无备案={only_missing}，"
+               f"ICP 补全开始：待查 {total} 个主机（有漏洞={vuln_only}，仅无备案={only_missing}，"
                f"分类={category or '全部'}，省份={province or '全部'}）")
 
     session = _build_session()

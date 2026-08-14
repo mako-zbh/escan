@@ -851,7 +851,7 @@ def resume_scan(task_id: str):
                 "UPDATE scan_tasks SET status = 'running', error_message = NULL, completed_at = NULL WHERE task_id = %s",
                 (task_id,),
             )
-            _start_icp_enrich_thread(task_id, True, "", "", None, resume=True)
+            _start_icp_enrich_thread(task_id, True, True, "", "", None, resume=True)
             logger.info("继续 ICP 补全: %s", task_id)
             return {"task_id": task_id, "status": "running"}
 
@@ -1053,12 +1053,14 @@ def asset_detail(host: str, port: int):
 
 class IcpEnrichRequest(BaseModel):
     only_missing: bool = True
+    vuln_only: bool = True
     category: str = ""
     province: str = ""
     limit: int | None = None
 
 
-def _start_icp_enrich_thread(task_id: str, only_missing: bool, category: str,
+def _start_icp_enrich_thread(task_id: str, only_missing: bool, vuln_only: bool,
+                             category: str,
                              province: str, limit: int | None, resume: bool) -> None:
     """启动 ICP 补全后台线程（trigger 与 resume 共用；线程结束自动清理 SSE）。"""
     def _run():
@@ -1067,7 +1069,7 @@ def _start_icp_enrich_thread(task_id: str, only_missing: bool, category: str,
         from ..pipeline.icp_enrich import run_icp_enrich
         try:
             run_icp_enrich(
-                task_id=task_id, only_missing=only_missing,
+                task_id=task_id, only_missing=only_missing, vuln_only=vuln_only,
                 category=category, province=province,
                 limit=limit, stop_event=stop_event, resume=resume,
             )
@@ -1099,10 +1101,10 @@ def trigger_icp_enrich(body: IcpEnrichRequest):
             raise HTTPException(status_code=503, detail="database not available")
         task_id = create_scan_task(cur, "icp-enrich", "fofa", "web-triggered")
 
-    _start_icp_enrich_thread(task_id, body.only_missing, body.category,
-                             body.province, body.limit, resume=False)
-    logger.info("启动 ICP 补全: %s only_missing=%s category=%s province=%s limit=%s",
-                task_id, body.only_missing, body.category, body.province, body.limit)
+    _start_icp_enrich_thread(task_id, body.only_missing, body.vuln_only,
+                             body.category, body.province, body.limit, resume=False)
+    logger.info("启动 ICP 补全: %s only_missing=%s vuln_only=%s category=%s province=%s limit=%s",
+                task_id, body.only_missing, body.vuln_only, body.category, body.province, body.limit)
     return {"task_id": task_id, "status": "started"}
 
 

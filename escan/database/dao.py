@@ -1088,10 +1088,14 @@ def insert_icp_enrich_results(cursor, task_id: str, entries: list[dict]) -> int:
     return cursor.rowcount
 
 
-def list_asset_library_hosts(cursor, only_missing: bool = True, category: str = "",
+def list_asset_library_hosts(cursor, only_missing: bool = True,
+                             vuln_only: bool = False, category: str = "",
                              province: str = "", limit: int | None = None,
                              exclude_hosts: set[str] | None = None) -> list[str]:
-    """资产库待查 ICP 的唯一主机列表（host 级去重，避免同 IP 多端口重复查询）。"""
+    """资产库待查 ICP 的唯一主机列表（host 级去重，避免同 IP 多端口重复查询）。
+
+    vuln_only=True 时仅取有漏洞命中的主机（默认补全范围：有漏洞且无备案）。
+    """
     if cursor is None:
         return []
     where: list[str] = []
@@ -1099,6 +1103,8 @@ def list_asset_library_hosts(cursor, only_missing: bool = True, category: str = 
     where.append("host <> '0.0.0.0'")  # 无效解析产物，跳过
     if only_missing:
         where.append("icp_number IS NULL")
+    if vuln_only:
+        where.append("vuln_count > 0")
     if category:
         where.append("category = %s")
         params.append(category)

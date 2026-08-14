@@ -263,6 +263,7 @@ export const getAssetsExportUrl = (params: Record<string, string> = {}) => {
 
 export const startIcpEnrich = (data: {
   only_missing: boolean;
+  vuln_only: boolean;
   category: string;
   province: string;
   limit?: number;
