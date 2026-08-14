@@ -139,6 +139,44 @@ class TestGithubRepoSource:
         # dns/ 不在 http/** 范围内；http/tech 无查询被 require_query 过滤
         assert items == []
 
+    def test_limit_truncation_does_not_advance_cursor(self, monkeypatch, tmp_path):
+        """limit 截断时必须返回 None 游标，否则剩余条目永久丢失（回归）。"""
+        tarball = _make_tarball({
+            "nuclei-templates-abc123/http/tech/a.yaml": OFFICIAL_YAML,
+            "nuclei-templates-abc123/http/tech/b.yaml":
+                OFFICIAL_YAML.replace("CVE-2026-12345", "CVE-2026-99999"),
+        })
+        monkeypatch.setattr("escan.intel.sources.github_repo._cache_dir",
+                            lambda: tmp_path)
+        monkeypatch.setattr("escan.intel.sources.github_repo._latest_commit_sha",
+                            lambda o, r, b: "abc123")
+        monkeypatch.setattr("escan.intel.sources.github_repo._http_get",
+                            lambda url, timeout=60: (200, tarball))
+        src = GithubRepoSource(REPO_CONFIGS["official"])
+        items, cursor = src.fetch(limit=1)
+        assert len(items) == 1
+        assert cursor is None  # 截断 → 游标不推进
+
+    def test_stop_truncation_does_not_advance_cursor(self, monkeypatch, tmp_path):
+        import threading
+        tarball = _make_tarball({
+            "nuclei-templates-abc123/http/tech/a.yaml": OFFICIAL_YAML,
+            "nuclei-templates-abc123/http/tech/b.yaml":
+                OFFICIAL_YAML.replace("CVE-2026-12345", "CVE-2026-99999"),
+        })
+        monkeypatch.setattr("escan.intel.sources.github_repo._cache_dir",
+                            lambda: tmp_path)
+        monkeypatch.setattr("escan.intel.sources.github_repo._latest_commit_sha",
+                            lambda o, r, b: "abc123")
+        monkeypatch.setattr("escan.intel.sources.github_repo._http_get",
+                            lambda url, timeout=60: (200, tarball))
+        src = GithubRepoSource(REPO_CONFIGS["official"])
+        stop = threading.Event()
+        stop.set()
+        items, cursor = src.fetch(stop_event=stop)
+        assert items == []
+        assert cursor is None
+
     def test_network_fail_raises(self, monkeypatch, tmp_path):
         monkeypatch.setattr("escan.intel.sources.github_repo._cache_dir",
                             lambda: tmp_path)

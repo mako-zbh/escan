@@ -208,10 +208,13 @@ class GithubRepoSource(SourceAdapter):
         skip_files = {s.lower() for s in cfg.get("skip_files", [])}
         files = sorted(extract_dir.rglob("*.yaml"))
         files += sorted(extract_dir.rglob("*.md"))
+        truncated = False
         for i, f in enumerate(files):
             if stop_event is not None and stop_event.is_set():
+                truncated = True
                 break
             if limit is not None and len(items) >= limit:
+                truncated = True
                 break
             try:
                 rel = f.relative_to(extract_dir).as_posix()
@@ -231,7 +234,9 @@ class GithubRepoSource(SourceAdapter):
                     and not item.meta.get("hunter_query"):
                 continue
             items.append(item)
-        return items, sha
+        # 截断（limit 达到 / 被停止）时游标返回 None：
+        # 本次只处理了部分条目，若推进 commit sha 游标，剩余条目将永久丢失
+        return items, (None if truncated else sha)
 
 
 def register_github_sources() -> None:

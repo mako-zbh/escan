@@ -2046,6 +2046,9 @@ def save_settings(body: SettingsSaveRequest):
     for k, v in body.values.items():
         if not isinstance(v, str):
             raise HTTPException(status_code=400, detail=f"{k} 必须是字符串")
+        # .env 逐行写入，值含换行可注入任意配置键（如 HOST=0.0.0.0），必须拒绝
+        if "\n" in v or "\r" in v:
+            raise HTTPException(status_code=400, detail=f"{k} 的值不能包含换行")
 
     try:
         _write_env_local(dict(body.values))

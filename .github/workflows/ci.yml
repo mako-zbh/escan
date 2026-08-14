@@ -17,6 +17,12 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: uv sync --dev
+      - name: Check lockfile consistency
+        run: uv lock --check
+      - name: Check requirements.txt sync
+        run: |
+          uv export --no-hashes --no-dev -o /tmp/reqs.txt
+          diff /tmp/reqs.txt requirements.txt
       - name: Run tests
         run: uv run pytest tests/ -q
 

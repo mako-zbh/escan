@@ -12,7 +12,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -47,12 +46,16 @@ def _mount_frontend(app: FastAPI) -> None:
         return FileResponse(str(_FRONTEND_DIST / "index.html"))
 
     # SPA 兜底：非 /api/* 路径均返回 index.html
+    # 安全：resolve 后必须仍位于 _FRONTEND_DIST 内，杜绝 ..%2f 路径遍历
+    # 读取项目根配置文件（.env.local 等）——该路由无 JWT 保护。
+    _dist_root = _FRONTEND_DIST.resolve()
+
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa_fallback(full_path: str):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404)
-        fp = _FRONTEND_DIST / full_path
-        if fp.is_file():
+        fp = (_FRONTEND_DIST / full_path).resolve()
+        if fp.is_file() and (fp == _dist_root or _dist_root in fp.parents):
             return FileResponse(str(fp))
         return FileResponse(str(_FRONTEND_DIST / "index.html"))
 
@@ -132,13 +135,16 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # 单端口同源部署（Vite dev 也经 /api 代理），无需 CORS；
+    # allow_origins=["*"] + allow_credentials=True 组合本身不合规范且扩大暴露面
+    # （原配置已移除）。若确需跨域访问，按来源显式收敛后重新开启。
+    # app.add_middleware(
+    #     CORSMiddleware,
+    #     allow_origins=["*"],
+    #     allow_credentials=True,
+    #     allow_methods=["*"],
+    #     allow_headers=["*"],
+    # )
 
     # API 路由注册
     # public_router: 无需鉴权（health、auth/login、auth/check、SSE 流）

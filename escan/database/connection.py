@@ -119,18 +119,46 @@ def _reap_old_pools() -> None:
     _old_pools[:] = remaining
 
 
+def mark_pool_failed(reason: str = "") -> None:
+    """标记当前池不可用：退避窗口后 _ensure_pool 自动重建（自愈）。
+
+    用于运行期探测到的死池（DB 重启后旧连接失效、借用异常等），
+    与建池失败共用退避机制，避免调用方反复借到死连接。
+    """
+    global _pool_state, _last_fail_ts
+    _pool_state = "failed"
+    _last_fail_ts = time.monotonic()
+    logger.warning("数据库连接池标记为不可用，%ds 后自动重建: %s",
+                   int(_RETRY_INTERVAL), reason or "未知原因")
+
+
 def get_connection():
     """从连接池获取连接，DB 未配置时返回 None。"""
     pool = _ensure_pool()
     if pool is None:
         return None
-    try:
-        conn = pool.getconn()
+    # 死连接防护：客户端已知关闭的连接直接弃用；
+    # 连续借到多个死连接视为池整体失效，标记重建
+    tries = 0
+    while True:
+        try:
+            conn = pool.getconn()
+        except Exception as e:
+            logger.warning("获取数据库连接失败: %s", e)
+            mark_pool_failed(str(e))
+            return None
+        if getattr(conn, "closed", False):
+            tries += 1
+            try:
+                conn.close()
+            except Exception:
+                pass
+            if tries >= 5:
+                mark_pool_failed("连续借到已关闭的连接")
+                return None
+            continue
         _conn_owner[id(conn)] = pool
         return conn
-    except Exception as e:
-        logger.warning("获取数据库连接失败: %s", e)
-        return None
 
 
 def put_connection(conn):
@@ -180,9 +208,18 @@ def get_cursor(autocommit: bool = False):
             yield cur
         if not autocommit:
             conn.commit()
-    except Exception:
+    except Exception as e:
         if not autocommit:
-            conn.rollback()
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        # 运行期连接失效（DB 重启等）：标记池重建，避免死连接反复借出
+        msg = str(e).lower()
+        if isinstance(e, psycopg2.OperationalError) or \
+                any(k in msg for k in ("server closed", "connection already closed",
+                                       "no connection to the server")):
+            mark_pool_failed(msg[:200])
         raise
     finally:
         # 复位 autocommit：归还的连接状态必须干净，否则下一个调用者

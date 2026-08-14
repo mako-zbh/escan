@@ -63,13 +63,20 @@ def parse_markdown(md_content: str) -> dict:
 
 # --- DeepSeek API ---
 
-@retry(max_retries=3, base_delay=2.0, max_delay=30.0)
 def call_deepseek(messages: list[dict]) -> str:
-    """调用 DeepSeek API 生成 YAML 模板。"""
+    """调用 DeepSeek API 生成 YAML 模板。
+
+    配置类错误（缺 API key）直接抛出，不进入网络重试。
+    """
     api_key = config.get("DEEPSEEK_API_KEY")
     if not api_key:
         raise RuntimeError("请设置 DEEPSEEK_API_KEY 环境变量")
+    return _call_deepseek_retry(messages)
 
+
+@retry(max_retries=3, base_delay=2.0, max_delay=30.0)
+def _call_deepseek_retry(messages: list[dict]) -> str:
+    """带指数退避的 DeepSeek 请求（仅网络/服务端错误重试）。"""
     payload = {
         "model": config.get("DEEPSEEK_MODEL", "deepseek-v4-flash"),
         "messages": messages,
@@ -84,7 +91,7 @@ def call_deepseek(messages: list[dict]) -> str:
             config.get("DEEPSEEK_API", "https://api.deepseek.com/v1/chat/completions"),
             json=payload,
             headers={
-                "Authorization": f"Bearer {api_key}",
+                "Authorization": f"Bearer {config.get('DEEPSEEK_API_KEY')}",
                 "Content-Type": "application/json",
             },
             timeout=180,
@@ -108,6 +115,20 @@ def extract_id(yaml_content: str, fallback: str) -> str:
     """从 YAML 的 id 字段提取文件名标识。"""
     id_match = re.search(r"^id:\s*(.+)", yaml_content, re.MULTILINE)
     return id_match.group(1).strip() if id_match else fallback
+
+
+def sanitize_template_id(raw: str) -> str:
+    """清洗模板 id 为安全文件名片段。
+
+    AI 生成/外部来源的 id 可能含 ../、绝对路径等（路径逃逸），
+    只允许 [a-zA-Z0-9._-]，其余替换为 -，并去掉首尾的 .-/。
+    """
+    clean = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw or "").strip(".-/")
+    # 去掉路径分隔与连续点段（防 Windows 反斜杠/双点穿越）
+    clean = clean.replace("\\", "-").replace("/", "-")
+    while ".." in clean:
+        clean = clean.replace("..", ".")
+    return clean.strip(".-/") or "template"
 
 
 # --- 消息构建 ---
@@ -324,8 +345,14 @@ def convert_one(
         fingerprint = _extract_fingerprint_from_yaml(raw_yaml, basename)
         yaml_content = _inject_fingerprint(raw_yaml, fingerprint)
 
-        # 提取 id 作为文件名
-        template_id = extract_id(yaml_content, basename)
+        # 提取 id 作为文件名（外部/AI 输出先清洗，防路径逃逸）；
+        # 若清洗改变了 id，同步回写 YAML 的 id 字段，保证文件名与内容一致
+        raw_tid = extract_id(yaml_content, basename)
+        template_id = sanitize_template_id(raw_tid)
+        if template_id != raw_tid.strip('"\''):
+            yaml_content = re.sub(
+                r"^id:\s*.+$", f"id: {template_id}",
+                yaml_content, count=1, flags=re.MULTILINE)
         output_path = os.path.join(output_dir, f"{template_id}.yaml")
         os.makedirs(output_dir, exist_ok=True)
 

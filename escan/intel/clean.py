@@ -321,6 +321,13 @@ def _clean_nuclei(item: RawIntel, index, opts: CleanOptions, cur,
         return res
 
     template_id = str(doc["id"])
+    # 外部来源 id 可能是路径逃逸（../ 等），入库前清洗并回写 id 字段
+    from ..agent.converter import sanitize_template_id
+    safe_id = sanitize_template_id(template_id)
+    if safe_id != template_id:
+        item.yaml = re.sub(r"^id:\s*.+$", f"id: {safe_id}",
+                           item.yaml or "", count=1, flags=re.MULTILINE)
+        template_id = safe_id
     info = doc.get("info") or {}
     name = str(info.get("name") or item.title or template_id)
     severity = str(info.get("severity") or item.severity or "").lower()

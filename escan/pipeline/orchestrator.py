@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 
 from ..config import OUTPUT_DIR
+from .. import config  # 运行时配置读取（config.getint 等，勿用快照常量）
 from ..logging_config import get_logger
 from ..utils.network import extract_tags_from_yaml, is_ipv4, extract_host_port
 from ..utils.files import timestamp_dir
