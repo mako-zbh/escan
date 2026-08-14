@@ -181,9 +181,18 @@ def _query_host_icp(host: str, session, stop_event: threading.Event | None = Non
             logger.debug("爱站兜底查询失败 %s: %s", host, e)
         return entries
 
-    # 域名资产 → 内置 icp_query（MIIT）
+    # 域名资产 → 内置 icp_query（MIIT）。
+    # MIIT 仅按注册域名（根域）匹配：子域名直查恒为 0 条，
+    # 因此子域查不到时自动回退根域查询，结果挂在根域名下
+    # （asset_library 按「host 精确匹配或 *.根域 后缀匹配」关联）。
+    from ..utils.network import get_main_domain
     try:
         _append_miit_results(query_icp_single(host), None, host)
+        if not entries:
+            root = get_main_domain(host)
+            if root and root != host:
+                logger.info("子域 %s 无备案，回退根域 %s 查询", host, root)
+                _append_miit_results(query_icp_single(root), None, root)
     except Exception as e:
         logger.warning("MIIT 查询失败 %s: %s", host, e)
     return entries

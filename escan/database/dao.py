@@ -767,7 +767,8 @@ def refresh_asset_library(cursor) -> int:
             WHERE (x.icp_number IS NOT NULL OR x.icp_api IS NOT NULL)
         ),
         icp_dedup AS (
-            SELECT DISTINCT ON (host) host, icp_number, icp_company, icp_province, icp_nature
+            SELECT DISTINCT ON (host) host, icp_number, icp_company, icp_province,
+                   icp_nature, queried_at
             FROM icp_agg
             WHERE icp_number IS NOT NULL OR icp_company IS NOT NULL
             -- 优先有备案号的行，其次有主体名的（MIIT 信息更全），同质量下取最新
@@ -796,7 +797,16 @@ def refresh_asset_library(cursor) -> int:
         FROM asset_agg a
         LEFT JOIN cat_agg c
                ON c.host = a.host AND c.port = a.port AND c.scheme = a.scheme
-        LEFT JOIN icp_dedup i ON i.host = a.host
+        LEFT JOIN LATERAL (
+            SELECT i.* FROM icp_dedup i
+            WHERE i.host = a.host OR a.host LIKE '%.' || i.host
+            -- 优先有备案号的行，其次有主体名，再取更具体（更长）域名，最后最新
+            ORDER BY (i.icp_number IS NULL) ASC,
+                     (i.icp_company IS NULL OR i.icp_company = '') ASC,
+                     length(i.host) DESC,
+                     i.queried_at DESC
+            LIMIT 1
+        ) i ON true
         LEFT JOIN vuln_agg v ON v.host = a.host
         ON CONFLICT (host, port, scheme) DO UPDATE SET
             title = EXCLUDED.title,
@@ -1006,8 +1016,9 @@ def get_asset_library_detail(cursor, host: str, port: int, scheme: str) -> dict 
                COALESCE(icp_api ->> 'nature_name', icp_api ->> 'company_type') AS nature
         FROM icp_results
         WHERE lower(ip_address) = %s OR lower(domain) = %s
+           OR %s LIKE '%.' || lower(domain)
         ORDER BY queried_at DESC LIMIT 20
-    """, (host, host))
+    """, (host, host, host))
     detail["icp_rows"] = [dict(zip(
         ("ip", "domain", "icp_number", "source", "province", "company", "nature"), r
     )) for r in cursor.fetchall()]

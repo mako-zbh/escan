@@ -75,3 +75,25 @@ class TestQueryHostIcpStrategy:
         assert entries[0]["source"] == "miit"
         assert entries[0]["ip"] is None
         assert entries[0]["domain"] == "example.com"
+
+    def test_subdomain_falls_back_to_root_domain(self, monkeypatch):
+        """子域名直查无结果 → 自动回退根域查询，结果挂根域名下。"""
+        table = {"wuye.ytzykj.com": {"results": []}, "ytzykj.com": _miit_ok("ytzykj.com")}
+        monkeypatch.setattr(
+            "escan.pipeline.miit_icp.query_icp_single",
+            lambda d: table.get(d, {"results": []}),
+        )
+        entries = enrich._query_host_icp("wuye.ytzykj.com", None)
+        assert len(entries) == 1
+        assert entries[0]["domain"] == "ytzykj.com"
+        assert entries[0]["source"] == "miit"
+
+    def test_root_domain_no_extra_fallback(self, monkeypatch):
+        """根域名已有结果时不重复回退。"""
+        calls = []
+        monkeypatch.setattr(
+            "escan.pipeline.miit_icp.query_icp_single",
+            lambda d: calls.append(d) or _miit_ok(d),
+        )
+        enrich._query_host_icp("ytzykj.com", None)
+        assert calls == ["ytzykj.com"]
