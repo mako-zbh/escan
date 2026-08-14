@@ -160,6 +160,8 @@ uv run uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 | `LOG_LEVEL` | `INFO` | 日志级别 |
 | `AGENT_CONCURRENCY` | `3` | 批量转换并发数 |
 | `ICP_THREADS` | `2` | ICP 查询并发数 |
+| `SCAN_MAX_CONCURRENT` | `2` | Web 同时运行的 nuclei 扫描任务数上限（超限 429） |
+| `INTEL_MAX_CONCURRENT` | `1` | ICP 补全/情报同步任务并发上限（超限 429） |
 | `AIZHAN_COOKIE` | — | 爱站 Cookie（ICP 备用查询源） |
 | `HOST` | `127.0.0.1` | Web 监听地址；无 `ADMIN_PASSWORD` 时请勿对外监听（Docker 容器内固定 `0.0.0.0`） |
 | `ADMIN_USERNAME` | `admin` | 管理员用户名 |
@@ -423,7 +425,8 @@ escan/
 │   │   └── retry.py           # 指数退避重试
 │   └── web/                   # FastAPI
 │       ├── app.py             # 应用入口 + 前端静态托管
-│       ├── routes.py          # REST + SSE 路由
+│       ├── routes/            # REST + SSE 路由（按域拆分：scans/assets/
+│       │                      #   intel/config/proxy/settings/templates/...）
 │       ├── models.py          # Pydantic 模型
 │       ├── auth.py            # JWT 认证
 │       ├── sse.py             # SSE 事件流管理器
@@ -434,8 +437,9 @@ escan/
 │   │   ├── pages/             # Dashboard / Templates / Scan / Vulnerabilities /
 │   │   │                      # AssetLibrary / AssetDetail / Intel / Proxy / Settings / Login
 │   │   ├── components/        # shadcn/ui 复用组件
-│   │   ├── hooks/             # useSSE / useSSELogs / useSSEStream
-│   │   ├── services/api.ts    # API 调用
+│   │   ├── hooks/             # queries.ts（TanStack Query 集中层）/
+│   │   │                      # useSSE / useSSELogs / useSSEStream（实时流）
+│   │   ├── services/api.ts    # API 调用（唯一 fetch 层）
 │   │   └── types/index.ts     # TypeScript 类型定义
 │   └── package.json
 ├── Dockerfile                 # 多阶段构建

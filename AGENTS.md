@@ -36,6 +36,7 @@ npm install
 npm run dev        # Vite dev server :5173, proxies /api → :5050
 npm run build      # tsc -b && vite build → frontend/dist/ (served by FastAPI in single-port mode)
 npm run lint       # eslint
+npm run test       # vitest（jsdom，useSSEStream 等 hook 测试）
 ```
 
 ## Architecture & layer rules
@@ -72,7 +73,7 @@ Priority: **env var > `.env.local` > `.env` > default**. Files are watched by mt
 - `ADMIN_PASSWORD` empty ⇒ auth disabled (anonymous). **Default bind is `127.0.0.1` (`HOST` config)** — in no-password mode the service must not listen on a non-loopback address; app startup logs a warning if it does (`web/auth.py::log_auth_bind_warning`). Docker entrypoint pins `HOST=0.0.0.0` (container port mapping requires it) — set `ADMIN_PASSWORD` there.
 - Non-empty ⇒ all `/api/*` (except `public_router`) require `Authorization: Bearer <token>`.
 - `JWT_SECRET` empty ⇒ random per-process secret; **all tokens invalidate on restart**.
-- **SSE endpoints cannot use the `Authorization` header** (EventSource limitation). Use `?token=` query param validated via `require_auth_query(...)`. See `web/sse.py` + `routes.py`.
+- **SSE endpoints cannot use the `Authorization` header** (EventSource limitation). Use `?token=` query param validated via `require_auth_query(...)`. See `web/sse.py` + `web/routes/` (按域拆分的路由包，`_common.py` 为共享层/线程注册表/并发控制)。
 
 ## DB access pattern
 
@@ -89,8 +90,9 @@ with get_cursor() as cur:
 
 ## Frontend
 
-- React 19 + TypeScript + Vite + react-router 7. Pages in `frontend/src/pages/`; API calls centralized in `frontend/src/services/api.ts`; types in `frontend/src/types/index.ts`.
-- SSE hooks: `hooks/useSSE.ts`, `useSSELogs.ts`, `useSSEStream.ts`.
+- React 19 + TypeScript + Vite + react-router 7 + TanStack Query. Pages in `frontend/src/pages/`; API calls centralized in `frontend/src/services/api.ts`; types in `frontend/src/types/index.ts`.
+- **数据层约定**：服务端状态一律走 `hooks/queries.ts`（queryKeys + 查询/变更 hooks，变更成功后精准 invalidate）；SSE 实时流（useSSE/useSSELogs）不进缓存，只在事件回调里触发 invalidate。不要在页面里手写 useState+useEffect 轮询。
+- SSE hooks: `hooks/useSSE.ts`, `useSSELogs.ts`, `useSSEStream.ts`。前端测试 `npm run test`（vitest + jsdom，已有 useSSEStream 首批用例）。
 - Build output `frontend/dist/` is what FastAPI serves in production/Docker. The `Config` page and `public/js/config.js` referenced in older commits have been removed — don't reintroduce.
 
 ## Gotchas
