@@ -241,10 +241,13 @@ def _reset_proxy_session() -> None:
 
 
 def _auth_proxy_session() -> bool:
-    """模拟浏览器走 fancypig 页面加密授权流程。
+    """模拟浏览器走 fancypig 页面加密授权流程（健壮版）。
 
-    流程：GET /fofa-vip（建/刷新 session）→ POST /fofa-vip pagepwd（写入授权 Cookie）。
-    授权成功后服务端下发 mk_encrypt_* Cookie，由 Session 自动保存，后续查询复用。
+    流程：清空旧 Cookie → GET 授权页 → POST pagepwd → 校验。
+    - 清 Cookie：失效的 mk_encrypt_*/PHPSESSID 可能干扰服务端对 POST 的判定，
+      导致「密码正确但仍返回拦截页」（历史线上问题）。
+    - 授权路径双候选：FOFA_API 相对路径（function.php/fofa-vip）优先，
+      origin 根路径（/fofa-vip）兜底 —— 两种部署形态都覆盖。
 
     需要 FOFA_PROXY_PAGEPWD 配置项（页面密码）。Returns: True 表示授权成功。
     """
@@ -257,38 +260,58 @@ def _auth_proxy_session() -> bool:
         return False
 
     sess = _get_proxy_session()
+    api = config.get("FOFA_API")
     origin = _proxy_origin()
-    auth_url = f"{origin}/fofa-vip"
+    urls: list[str] = []
+    if api:
+        urls.append(api.rstrip("/") + "/fofa-vip")
+    root_url = f"{origin}/fofa-vip"
+    if root_url not in urls:
+        urls.append(root_url)
 
-    try:
-        # 1) 先 GET 一次确保拿到 PHPSESSID（fancypig 需要 session 上下文）
-        sess.get(auth_url, allow_redirects=False, timeout=20)
-        # 2) POST 页面密码完成授权
-        resp = sess.post(auth_url, data={"pagepwd": pagepwd},
-                         allow_redirects=False, timeout=20)
-    except Exception as e:
-        logger.error("FOFA 代理授权请求失败: %s", e)
-        return False
+    last_body = ""
+    for attempt, url in enumerate(urls):
+        if attempt == 0:
+            # 清空旧 Cookie（含失效的授权态），从干净会话开始授权
+            _reset_proxy_session()
+        try:
+            # 1) 先 GET 一次确保拿到 PHPSESSID（fancypig 需要 session 上下文）
+            sess.get(url, allow_redirects=False, timeout=20)
+            # 2) POST 页面密码完成授权（Referer 与授权页保持一致）
+            resp = sess.post(url, data={"pagepwd": pagepwd},
+                             allow_redirects=False, timeout=20,
+                             headers={"Referer": url})
+        except Exception as e:
+            logger.error("FOFA 代理授权请求失败 (%s): %s", url, e)
+            return False
 
-    # 授权成功的判据：响应不再是密码页 + 下发了 mk_encrypt_* Cookie
-    if _is_password_gate(resp.text or ""):
-        logger.error(
-            "FOFA 代理授权失败：提交页面密码后仍返回拦截页（密码错误? 长度=%d, body=%r）",
-            len(resp.text or ""), (resp.text or "")[:160]
-        )
-        return False
+        last_body = resp.text or ""
+        if _is_password_gate(last_body):
+            logger.warning(
+                "FOFA 代理授权 POST %s 仍返回拦截页（%d 字节），尝试下一条授权路径",
+                url, len(last_body))
+            continue
 
-    has_auth_cookie = any(k.lower().startswith("mk_encrypt") for k in sess.cookies.keys())
-    if not has_auth_cookie:
+        has_auth_cookie = any(k.lower().startswith("mk_encrypt")
+                              for k in sess.cookies.keys())
+        if has_auth_cookie:
+            keys = [k for k in sess.cookies.keys()
+                    if k.lower().startswith("mk_encrypt")]
+            logger.info("FOFA 代理授权成功 (%s): %s", url, ", ".join(keys))
+            pairs = "; ".join(f"{k}={sess.cookies.get(k)}" for k in keys)
+            logger.info(
+                "授权 Cookie 可固化到 .env.local 的 FOFA_PROXY_COOKIE 以减少重复授权: %s",
+                pairs)
+            return True
+
+        # 非密码页但无 mk_encrypt_* Cookie：授权态不确定，放行查询由结果判定
         logger.warning("FOFA 代理授权响应无 mk_encrypt_* Cookie，授权态不确定（继续尝试查询）")
-    else:
-        cookie_keys = [k for k in sess.cookies.keys() if k.lower().startswith("mk_encrypt")]
-        logger.info("FOFA 代理授权成功，已获得授权 Cookie: %s", ", ".join(cookie_keys))
-        # 提示用户可固化到 .env.local（FOFA_PROXY_COOKIE），减少每次冷启动都要授权
-        logger.debug(
-            "提示：可将该授权 Cookie 固化到 .env.local 的 FOFA_PROXY_COOKIE 以减少授权开销"
-        )
-    return True
+        return True
+
+    logger.error(
+        "FOFA 代理授权失败：所有授权路径均返回拦截页（长度=%d, body=%r）",
+        len(last_body), last_body[:160])
+    return False
 
 
 def _parse_results(data: dict) -> list[FofaAsset]:
