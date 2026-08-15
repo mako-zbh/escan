@@ -137,6 +137,7 @@ export default function AssetLibrary() {
           { label: '资产总数', value: stats?.total, icon: Globe },
           { label: '系统类型数', value: stats?.category_count, icon: Boxes },
           { label: '有备案资产', value: stats?.with_icp, icon: BadgeCheck },
+          { label: '已查无备案', value: stats?.checked_no_icp, icon: Search },
           { label: '有漏洞主机', value: stats?.with_vuln, icon: ShieldAlert },
         ].map(({ label, value, icon: Icon }) => (
           <Card key={label}>
@@ -239,6 +240,7 @@ export default function AssetLibrary() {
               <SelectItem value="">全部</SelectItem>
               <SelectItem value="1">有备案</SelectItem>
               <SelectItem value="0">无备案</SelectItem>
+              <SelectItem value="checked">已查无备案</SelectItem>
             </SelectContent>
           </Select>
           <Button
@@ -382,7 +384,11 @@ export default function AssetLibrary() {
                         <p className="text-xs">{a.icp_province ?? ''}</p>
                         <p className="max-w-44 truncate font-mono text-[11px] text-muted-foreground">{a.icp_company ?? a.icp_number}</p>
                       </div>
-                    ) : <span className="text-xs text-muted-foreground">未备案</span>}
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        {a.icp_checked_at ? '已查无备案' : '未备案'}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell className="text-right">
                     {a.vuln_count > 0 ? (

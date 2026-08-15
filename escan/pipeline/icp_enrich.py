@@ -265,9 +265,25 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
     hit_count = 0
     stopped = False
     processed_list = list(processed)
+    checked_hosts: list[str] = []  # 已成功查询（含无结果）的主机，批量打标记
+
+    def _flush_marks() -> None:
+        """把已查主机批量写入 icp_checked_at（下次补全过滤）。"""
+        nonlocal checked_hosts
+        if not checked_hosts:
+            return
+        from ..database.dao import mark_assets_icp_checked
+        try:
+            with get_cursor() as cur:
+                if cur is not None:
+                    mark_assets_icp_checked(cur, checked_hosts)
+        except Exception as e:
+            logger.warning("标记 ICP 已查失败: %s", e)
+        checked_hosts = []
 
     for i, host in enumerate(hosts, start=1):
         if stop_event is not None and stop_event.is_set():
+            _flush_marks()
             stopped = True
             _log_event(task_id, "WARNING", f"ICP 补全已停止（{i - 1}/{total}），进度已保存，可继续/--resume 续跑")
             break
@@ -278,6 +294,7 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
             entries = _query_host_icp(host, session, stop_event=stop_event)
             if stop_event is not None and stop_event.is_set():
                 # 主机查询中途被停止：当前主机结果不再入库，直接收尾
+                _flush_marks()
                 stopped = True
                 _log_event(task_id, "WARNING", f"ICP 补全已停止（处理到 {i}/{total}），进度已保存，可继续/--resume 续跑")
                 break
@@ -287,6 +304,7 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
                         insert_icp_enrich_results(cur, task_id, entries)
                 hit_count += len(entries)
             ok_count += 1
+            checked_hosts.append(host)  # 查询成功即标记（无论是否查到备案）
             _note_success()
             _log_event(task_id, "INFO",
                        f"[{i}/{total}] {host} → {len(entries)} 条备案")
@@ -299,8 +317,11 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
 
         processed_list.append(host)
         if i % 10 == 0 or i == total:
+            _flush_marks()
             _save_checkpoint(task_id, {"processed": processed_list, "failed": failed})
             logger.info("ICP 补全进度: %d/%d（命中 %d 条备案）", i, total, hit_count)
+
+    _flush_marks()
 
     # 收尾：刷新资产库；任务状态 —— 停止的任务保持 stopped（不覆盖回 completed）
     with get_cursor() as cur:

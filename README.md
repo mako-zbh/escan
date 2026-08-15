@@ -64,7 +64,7 @@ uv run uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 | 🔍 **多引擎资产收集** | FOFA / Hunter 双引擎，地域筛选 |
 | ⚡ **Nuclei 漏洞扫描** | 每个模板独立扫描专属资产，避免交叉扫描 |
 | 📋 **ICP 备案查询** | IP 反查走 ip138，备案查询走内置 icp_query（工信部官方，滑块验证码自动识别），爱站作为备用；域名直查自动回退根域 |
-| 🗂️ **资产库** | 资产按通用系统类型（指纹）、ICP 备案省份分类检索；一键 ICP 补全（默认只补有漏洞且无备案的资产，支持断点续跑） |
+| 🗂️ **资产库** | 资产按通用系统类型（指纹）、ICP 备案省份分类检索；一键 ICP 补全（默认只补有漏洞且无备案的资产，查过即标记不再重复，支持断点续跑） |
 | 🤖 **AI 模板生成** | DeepSeek AI 从漏洞描述生成 Nuclei YAML 模板，含 OCR + 4 级查重 |
 | 📡 **漏洞情报接入** | `escan intel` 多源统一接入（官方 nuclei-templates / Awesome-POC / 本地 MD·xray 归档）→ 六步清洗 → 自建库；缺查询 AI 兜底回填，待审队列人工审阅 |
 | 🖥️ **Web Dashboard** | React + TypeScript + Vite（shadcn/ui 深色主题），实时日志 SSE 推送 |
@@ -235,6 +235,7 @@ escan pipeline icp-enrich --resume           # 从断点续跑（范围参数自
 ```
 
 查询策略：IPv4 先用 **ip138** 反查域名，再对每个域名走内置 **icp_query**（工信部官方）；域名资产直接查；子域名无结果自动回退根域；全部失败用**爱站**兜底。
+查询过的主机（无论是否查到备案）会写入 `icp_checked_at` 标记，下次补全自动过滤，不再重复消耗查询额度；`--all` 可强制重查。
 
 ### Intel — 漏洞情报统一接入
 
@@ -344,6 +345,7 @@ docker-compose.yml
 | 9 | 资产库：asset_library 表 + category / icp_province 分类字段 |
 | 10 | 移除无消费方的物化视图（大表连接爆炸） |
 | 11 | 漏洞情报接入：intel_entries（审阅队列/幂等）+ intel_sync_state（增量游标） |
+| 12 | 资产库 icp_checked_at：ICP 已查标记（查过无备案的不再反复查询） |
 
 ### 初始化
 

@@ -266,6 +266,7 @@ export interface AssetItem {
   icp_company: string | null;
   icp_province: string | null;
   icp_nature: string | null;
+  icp_checked_at: string | null;
   template_count: number;
   url_count: number;
   task_count: number;
@@ -291,6 +292,7 @@ export interface AssetStatsResponse {
   total: number;
   with_icp: number;
   with_vuln: number;
+  checked_no_icp: number;
   category_count: number;
   province_count: number;
   by_category: Array<{ category: string; count: number; with_icp: number }>;
@@ -323,6 +325,7 @@ export interface AssetDetail {
   urls: Array<{ url: string; title: string | null; template_id: string; engine: string | null; discovered_at: string | null }>;
   fingerprint_rows: Array<{ fingerprint: string; category: string | null; count: number }>;
   icp_rows: Array<{ ip: string | null; domain: string | null; icp_number: string | null; source: string | null; province: string | null; company: string | null; nature: string | null }>;
+  icp_checked_at: string | null;
   vulns: Array<{ url: string; severity: string | null; template_name: string | null; scanned_at: string | null }>;
   tasks: Array<{ task_id: string; task_type: string; status: string; started_at: string | null; completed_at: string | null }>;
 }

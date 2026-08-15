@@ -696,7 +696,7 @@ _ASSET_LIB_COLUMNS = (
     "host", "port", "scheme", "title", "fingerprints", "category", "engines",
     "icp_number", "icp_company", "icp_province", "icp_nature",
     "template_count", "url_count", "task_count", "vuln_count", "severity_max",
-    "first_seen_at", "last_seen_at",
+    "first_seen_at", "last_seen_at", "icp_checked_at",
 )
 
 
@@ -817,7 +817,9 @@ def refresh_asset_library(cursor) -> int:
             vuln_count = EXCLUDED.vuln_count,
             severity_max = EXCLUDED.severity_max,
             first_seen_at = EXCLUDED.first_seen_at,
-            last_seen_at = EXCLUDED.last_seen_at
+            last_seen_at = EXCLUDED.last_seen_at,
+            -- 查询完成标记不在聚合里产生，刷新时保留既有值（不冲掉已查记录）
+            icp_checked_at = asset_library.icp_checked_at
     """)
 
     # 2) 清理已不存在于 discovered_assets 的过期资产行
@@ -858,6 +860,9 @@ def list_asset_library(cursor, limit: int = 50, offset: int = 0,
         where.append("icp_number IS NOT NULL")
     elif has_icp == "0":
         where.append("icp_number IS NULL")
+    elif has_icp == "checked":
+        # 已查过备案但无备案号（区别于从未查询）
+        where.append("icp_checked_at IS NOT NULL AND icp_number IS NULL")
     if engine:
         where.append("%s = ANY(engines)")
         params.append(engine)
@@ -899,13 +904,15 @@ def get_asset_library_stats(cursor) -> dict:
                COUNT(*) FILTER (WHERE icp_number IS NOT NULL),
                COUNT(*) FILTER (WHERE vuln_count > 0),
                COUNT(DISTINCT category) FILTER (WHERE category IS NOT NULL),
-               COUNT(DISTINCT icp_province) FILTER (WHERE icp_province IS NOT NULL)
+               COUNT(DISTINCT icp_province) FILTER (WHERE icp_province IS NOT NULL),
+               COUNT(*) FILTER (WHERE icp_checked_at IS NOT NULL AND icp_number IS NULL)
         FROM asset_library
     """)
-    total, with_icp, with_vuln, cat_count, prov_count = cursor.fetchone()
+    total, with_icp, with_vuln, cat_count, prov_count, checked_no_icp = cursor.fetchone()
     stats.update({
         "total": total, "with_icp": with_icp, "with_vuln": with_vuln,
         "category_count": cat_count, "province_count": prov_count,
+        "checked_no_icp": checked_no_icp,
     })
 
     cursor.execute("""
@@ -1092,6 +1099,20 @@ def insert_icp_enrich_results(cursor, task_id: str, entries: list[dict]) -> int:
     return cursor.rowcount
 
 
+def mark_assets_icp_checked(cursor, hosts: list[str]) -> int:
+    """标记一批主机「ICP 已查询过」（无论是否查到备案号）。
+
+    供 ICP 补全在主机查询完成后调用；下次补全（only_missing）据此过滤。
+    """
+    if cursor is None or not hosts:
+        return 0
+    cursor.execute(
+        "UPDATE asset_library SET icp_checked_at = NOW() WHERE host = ANY(%s)",
+        (list(hosts),),
+    )
+    return cursor.rowcount
+
+
 def list_asset_library_hosts(cursor, only_missing: bool = True,
                              vuln_only: bool = False, category: str = "",
                              province: str = "", limit: int | None = None,
@@ -1106,7 +1127,8 @@ def list_asset_library_hosts(cursor, only_missing: bool = True,
     params: list = []
     where.append("host <> '0.0.0.0'")  # 无效解析产物，跳过
     if only_missing:
-        where.append("icp_number IS NULL")
+        # 无备案且未查过（查过但无备案的主机带 icp_checked_at 标记，不再反复查询）
+        where.append("icp_number IS NULL AND icp_checked_at IS NULL")
     if vuln_only:
         where.append("vuln_count > 0")
     if category:

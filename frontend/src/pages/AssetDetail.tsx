@@ -42,6 +42,7 @@ export default function AssetDetailPage() {
     { label: '系统类型', value: detail.category ?? '其他系统' },
     { label: '来源引擎', value: detail.engines.join(', ') || '—' },
     { label: '备案号', value: detail.icp_number ?? '未备案' },
+    { label: '备案查询时间', value: detail.icp_checked_at ? formatDateTime(detail.icp_checked_at) : '—' },
     { label: '备案主体', value: detail.icp_company ?? '—' },
     { label: '备案省份', value: detail.icp_province ?? '—' },
     { label: '单位性质', value: detail.icp_nature ?? '—' },

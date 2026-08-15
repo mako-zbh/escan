@@ -423,6 +423,18 @@ CREATE TABLE IF NOT EXISTS intel_sync_state (
 );
 """),
 
+(12, "ICP 查询完成标记：asset_library.icp_checked_at", """
+-- 记录「备案已查询过」的时间（无论是否查到备案号）。
+-- ICP 补全默认范围据此过滤：查过但无备案的资产不再反复查询。
+ALTER TABLE asset_library ADD COLUMN IF NOT EXISTS icp_checked_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_asset_lib_icp_checked ON asset_library(icp_checked_at);
+
+-- 存量回填：已有备案记录的资产视为已查过
+UPDATE asset_library SET icp_checked_at = NOW()
+WHERE icp_number IS NOT NULL AND icp_number <> ''
+  AND icp_checked_at IS NULL;
+"""),
+
 ]
 
 
