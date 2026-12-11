@@ -7,10 +7,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
-from .. import config
-from ..logging_config import get_logger
-from ..utils.network import get_main_domain, is_ipv4
-from ..utils.proxy import get_proxy, proxy_guard
+from ... import config
+from ...logging_config import get_logger
+from ...utils.network import get_main_domain, is_ipv4
+from ...utils.proxy import get_proxy, proxy_guard
 
 logger = get_logger("pipeline.icp")
 

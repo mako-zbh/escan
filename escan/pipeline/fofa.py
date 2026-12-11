@@ -18,6 +18,7 @@ from .. import config
 from ..logging_config import get_logger
 from ..utils.proxy import get_proxy, proxy_guard
 from ..utils.retry import retry
+from .icp.ratelimit import CircuitBreaker
 
 logger = get_logger("pipeline.fofa")
 
@@ -53,44 +54,25 @@ def _throttle_fofa() -> None:
 # ---------------------------------------------------------------------------
 # 连接失败熔断：连续 N 次连接级失败（断连/重置）说明已进入代理 WAF 封禁
 # 窗口。此时继续重试会不断刷新封禁计时，应等待冷却结束再恢复。
+# 实现收敛于 icp/ratelimit.py（CircuitBreaker）；FOFA 代理端点持有独立
+# 实例 —— 与 ICP 补全（icp_enrich）的熔断状态互不共享。
 # ---------------------------------------------------------------------------
-_breaker_lock = threading.Lock()
-_conn_fail_count = 0
-_conn_cooldown_until = 0.0
-_CIRCUIT_MAX_FAILS = 2
+_breaker = CircuitBreaker(
+    max_fails=2,
+    cooldown_key="FOFA_COOLDOWN",
+    default_cooldown=300.0,
+    trip_message=(
+        "FOFA 代理连续 %d 次连接失败，进入熔断冷却 %.0fs"
+        "（避免在 WAF 封禁窗口内连打刷新封禁计时）"
+    ),
+    wait_message="FOFA 熔断冷却中，等待 %.0fs 后恢复查询...",
+    log=logger,
+)
 
-
-def _note_conn_failure() -> None:
-    """记录一次连接级失败；达到阈值进入冷却期。"""
-    global _conn_fail_count, _conn_cooldown_until
-    cooldown = config.getfloat("FOFA_COOLDOWN", "300")
-    with _breaker_lock:
-        _conn_fail_count += 1
-        if _conn_fail_count >= _CIRCUIT_MAX_FAILS and cooldown > 0:
-            _conn_cooldown_until = time.monotonic() + cooldown
-            _conn_fail_count = 0
-            logger.warning(
-                "FOFA 代理连续 %d 次连接失败，进入熔断冷却 %.0fs"
-                "（避免在 WAF 封禁窗口内连打刷新封禁计时）",
-                _CIRCUIT_MAX_FAILS, cooldown,
-            )
-
-
-def _note_conn_success() -> None:
-    """HTTP 层收到响应（无论状态码）即复位熔断计数。"""
-    global _conn_fail_count, _conn_cooldown_until
-    with _breaker_lock:
-        _conn_fail_count = 0
-        _conn_cooldown_until = 0.0
-
-
-def _wait_circuit() -> None:
-    """若处于熔断冷却期，等待至冷却结束（发起新请求前调用）。"""
-    with _breaker_lock:
-        wait = _conn_cooldown_until - time.monotonic()
-    if wait > 0:
-        logger.warning("FOFA 熔断冷却中，等待 %.0fs 后恢复查询...", wait)
-        time.sleep(wait)
+# 兼容别名：模块级函数名绑定到独立实例（调用方与测试零改动）
+_note_conn_failure = _breaker.note_failure
+_note_conn_success = _breaker.note_success
+_wait_circuit = _breaker.wait_cooldown
 
 
 @dataclass

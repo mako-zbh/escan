@@ -27,6 +27,7 @@ from ..utils.network import is_ipv4
 # query_ip138/_query_aizhan 在 _query_host_icp 内惰性导入：
 # 保持晚绑定（测试 monkeypatch 与循环依赖防护均依赖此设计）
 from .icp import _build_session
+from .icp.ratelimit import CircuitBreaker
 
 logger = get_logger("pipeline.icp_enrich")
 
@@ -35,10 +36,21 @@ CHECKPOINT_DIR = Path(config.OUTPUT_DIR) / "icp_enrich"
 # 节流与熔断（与 FOFA 侧同思路）
 _throttle_lock = threading.Lock()
 _last_query_ts = 0.0
-_fail_lock = threading.Lock()
-_consec_fails = 0
-_cooldown_until = 0.0
-_MAX_CONSEC_FAILS = 3
+
+# 熔断器：ICP 补全端点独立实例 —— 与 FOFA 代理端点（fofa._breaker）的
+# 熔断状态绝不能共享。实现收敛于 icp/ratelimit.py（CircuitBreaker）。
+_breaker = CircuitBreaker(
+    max_fails=3,
+    default_cooldown=60.0,
+    trip_message="ICP 连续 %d 次失败，冷却 %.0fs 后继续",
+    wait_message="ICP 冷却中，等待 %.0fs...",
+    log=logger,
+)
+
+# 兼容别名：模块级函数名绑定到独立实例（调用方与测试零改动）
+_note_failure = _breaker.note_failure
+_note_success = _breaker.note_success
+_wait_cooldown = _breaker.wait_cooldown
 
 
 def _throttle() -> None:
@@ -53,32 +65,6 @@ def _throttle() -> None:
         _last_query_ts = now + max(wait, 0.0)
     if wait > 0:
         time.sleep(wait + random.uniform(0, delay * 0.6))
-
-
-def _note_failure() -> None:
-    """连续连接级失败 → 冷却 60s 再继续（避免刷出封禁）。"""
-    global _consec_fails, _cooldown_until
-    with _fail_lock:
-        _consec_fails += 1
-        if _consec_fails >= _MAX_CONSEC_FAILS:
-            _cooldown_until = time.monotonic() + 60.0
-            _consec_fails = 0
-            logger.warning("ICP 连续 %d 次失败，冷却 60s 后继续", _MAX_CONSEC_FAILS)
-
-
-def _wait_cooldown() -> None:
-    with _fail_lock:
-        wait = _cooldown_until - time.monotonic()
-    if wait > 0:
-        logger.warning("ICP 冷却中，等待 %.0fs...", wait)
-        time.sleep(wait)
-
-
-def _note_success() -> None:
-    global _consec_fails, _cooldown_until
-    with _fail_lock:
-        _consec_fails = 0
-        _cooldown_until = 0.0
 
 
 def _log_event(task_id: str | None, level: str, message: str) -> None:
