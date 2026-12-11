@@ -12,6 +12,7 @@
 # 1. 配置环境变量
 cp .env .env.local
 # 编辑 .env.local 填入 FOFA_KEY / HUNTER_API_KEY / DB_PASSWORD 等
+# 远程访问务必设置 ADMIN_PASSWORD（否则仅限 127.0.0.1 使用）
 
 # 2. 一键构建 + 启动（含 PostgreSQL）
 ./scripts/docker-build.sh
@@ -290,15 +291,36 @@ uvicorn escan.web.app:app --host 0.0.0.0 --port 5050
 
 ## 🐳 Docker 部署
 
+### 跨服务器部署（全新机器，推荐）
+
+目标服务器只需 Docker + compose 插件：
+
+```bash
+git clone <repo> && cd escan
+./scripts/deploy.sh                  # 一键：生成 .env.local（含随机管理员密码，仅显示一次）
+                                     #       补齐挂载点 → 构建 → 启动 → 健康检查
+# 或预设密码：ADMIN_PASSWORD=你的密码 ./scripts/deploy.sh
+```
+
+部署完成后在设置页填 FOFA/HUNTER/DEEPSEEK key（或编辑 .env.local 后 `docker compose restart escan`），均热重载生效。
+
+安全护栏：容器内 HOST 固定 0.0.0.0，若 ADMIN_PASSWORD 为空 entrypoint **拒绝启动**（免认证禁止对外监听）；确要放行设 `ALLOW_NO_AUTH=1`（自担风险）。
+
+配置优先级：容器 env > `.env.local` > `.env`（均热重载）。compose 只钉死基础设施项（DB 连接/HOST），业务参数（并发度、保留策略、导出上限、FOFA_SIZE 等）走挂载的 env 文件，settings 页可直接改。
+
+已有数据迁移到新服务器：旧机 `./scripts/backup_db.sh` → scp 备份文件与 `nuclei-poc/` → 新机部署后 `gunzip -c 备份.sql.gz | docker compose exec -T db psql -U <DB_USER> -d <DB_NAME>`。
+
 ### 文件结构
 
 ```
-├── Dockerfile                  # 三阶段构建（Node → Nuclei → Python）
+├── Dockerfile                  # 多阶段构建（frontend-builder → python 运行时）
 ├── docker-compose.yml          # PostgreSQL + eScan 服务编排
 ├── .dockerignore
 └── scripts/
+    ├── deploy.sh               # 全新服务器一键部署引导（幂等）
     ├── docker-build.sh         # 一键构建启动脚本
-    └── docker-entrypoint.sh    # 容器入口（DB 等待 → 迁移 → 启动）
+    ├── docker-entrypoint.sh    # 容器入口（nuclei 下载 → DB 等待 → 迁移 → 安全护栏 → 启动）
+    └── download_nuclei.sh      # nuclei 运行时下载
 ```
 
 ### 挂载卷

@@ -1,9 +1,17 @@
 # ============================================================
 # docker-compose.yml — eScan 漏洞扫描工具链
 # ============================================================
-# 使用方式:
-#   chmod +x scripts/docker-build.sh
-#   ./scripts/docker-build.sh
+# 跨服务器部署（全新机器）:
+#   ./scripts/deploy.sh          # 引导：生成 .env.local / 生成 JWT_SECRET / 补齐挂载点 / 构建启动
+# 手动方式:
+#   cp .env .env.local && vim .env.local   # 填 ADMIN_PASSWORD、JWT_SECRET、FOFA/HUNTER/DEEPSEEK key
+#   mkdir -p nuclei-poc && touch proxies.txt
+#   docker compose up -d --build
+#
+# 配置优先级: 容器环境变量 > .env.local > .env（均热重载）。
+# 因此本文件 environment 只保留「基础设施」项（DB 连接/HOST/nuclei 路径），
+# 业务可调参数（FOFA_SIZE、并发度、保留策略等）一律走挂载的 .env/.env.local
+# ——否则 compose 钉死的 env 会遮蔽 settings 页写入 .env.local 的值。
 # ============================================================
 
 services:
@@ -16,7 +24,7 @@ services:
     environment:
       POSTGRES_DB: ${DB_NAME:-escan}
       POSTGRES_USER: ${DB_USER:-escan}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-escan123}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-escan-dev}
     ports:
       # 仅绑定宿主机回环：数据库无需对外暴露，escan 服务经容器网络访问
       - "127.0.0.1:5432:5432"
@@ -37,66 +45,44 @@ services:
     container_name: escan-app
     restart: unless-stopped
     ports:
-      - "5050:5050"
+      # 宿主端口可用 ESCAN_PORT 覆盖（如 80/443 前面另有 nginx/caddy 反代时保持 5050）
+      - "${ESCAN_PORT:-5050}:5050"
     depends_on:
       db:
         condition: service_healthy
     environment:
-      # --- 数据库 ---
+      # --- 数据库（容器网络固定值）---
       DB_HOST: db
       DB_PORT: "5432"
       DB_NAME: ${DB_NAME:-escan}
       DB_USER: ${DB_USER:-escan}
-      DB_PASSWORD: ${DB_PASSWORD:-escan123}
+      DB_PASSWORD: ${DB_PASSWORD:-escan-dev}
 
-      # --- FOFA ---
-      FOFA_EMAIL: ${FOFA_EMAIL}
-      FOFA_KEY: ${FOFA_KEY}
-      FOFA_API: ${FOFA_API}
-      FOFA_PROXY_COOKIE: ${FOFA_PROXY_COOKIE}
-      FOFA_SIZE: ${FOFA_SIZE:-100}
-
-      # --- Hunter ---
-      HUNTER_API_KEY: ${HUNTER_API_KEY}
-      HUNTER_API: ${HUNTER_API:-https://hunter.qianxin.com/openApi/search}
-      HUNTER_PROXY_API: ${HUNTER_PROXY_API}
-      HUNTER_PROXY_COOKIE: ${HUNTER_PROXY_COOKIE}
-      HUNTER_SIZE: ${HUNTER_SIZE:-100}
-
-      # --- 默认搜索引擎 ---
-      SEARCH_ENGINE: ${SEARCH_ENGINE:-fofa}
+      # --- 监听 ---
+      # 容器内必须 0.0.0.0（端口映射依赖）；
+      # entrypoint 会校验：0.0.0.0 + 空 ADMIN_PASSWORD 直接拒绝启动（除非 ALLOW_NO_AUTH=1）
+      HOST: "0.0.0.0"
+      ALLOW_NO_AUTH: ${ALLOW_NO_AUTH:-0}
 
       # --- Nuclei ---
       # 容器以非 root（escan, uid 1000）运行，二进制安装到用户目录
       NUCLEI_PATH: /home/escan/.local/bin/nuclei
 
-      # --- ICP / 爱站 ---
-      AIZHAN_COOKIE: ${AIZHAN_COOKIE}
-      ICP_THREADS: ${ICP_THREADS:-2}
-      ICP_DELAY: ${ICP_DELAY:-5.0}
-
-      # --- DeepSeek ---
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
-      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
-
-      # --- 运行参数 ---
+      # --- uvicorn 日志级别（仅进程日志；业务日志级别用 .env.local 的 LOG_LEVEL）---
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      AGENT_CONCURRENCY: ${AGENT_CONCURRENCY:-3}
-      # 容器内必须 0.0.0.0（端口映射依赖）；宿主机直跑时默认 127.0.0.1
-      HOST: "0.0.0.0"
 
-      # --- 代理池 ---
-      PROXY_STRATEGY: ${PROXY_STRATEGY:-round_robin}
-      PROXY_COOLDOWN: ${PROXY_COOLDOWN:-60}
-      PROXY_MAX_FAILURES: ${PROXY_MAX_FAILURES:-3}
+      # 注意：FOFA/HUNTER/AIZHAN/DEEPSEEK key、并发度、保留策略、代理池等
+      # 业务配置不在此钉死——由下方挂载的 .env / .env.local 提供（热重载可改）。
 
     volumes:
       # 持久化数据卷
       - output:/app/output
       - logs:/app/logs
+      # POC 库与代理列表：宿主机不存在时 compose 会建「目录」导致异常，
+      # 全新机器先执行 `mkdir -p nuclei-poc && touch proxies.txt`（deploy.sh 已包含）
       - ./nuclei-poc:/app/nuclei-poc
       - ./proxies.txt:/app/proxies.txt
-      # 配置文件（可编辑宿主文件后 docker compose restart escan）
+      # 配置文件（settings 页写入 .env.local；宿主编辑后 docker compose restart escan 生效）
       - ./.env:/app/.env
       - ./.env.local:/app/.env.local
 

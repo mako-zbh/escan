@@ -67,6 +67,25 @@ else
     warn "DB_HOST 或 DB_PASSWORD 未设置，跳过数据库初始化（无数据库模式运行）"
 fi
 
+# ---- 3.5 安全护栏：非回环监听必须设置密码（免认证禁止对外）
+# HOST=0.0.0.0（Docker 必需）且 ADMIN_PASSWORD 为空 = 免认证暴露公网，拒绝启动。
+# 用 config.get 读取（与运行时同优先级，能看到挂载的 .env/.env.local）；
+# 确要免认证暴露时设 ALLOW_NO_AUTH=1 自担风险。
+if python3 -c "
+import sys
+from escan.config import get, getbool
+sys.exit(1 if (get('HOST') not in ('', '127.0.0.1', 'localhost')
+               and not (get('ADMIN_PASSWORD') or '')
+               and getbool('ALLOW_NO_AUTH', '0') is False) else 0)
+"; then
+    :
+else
+    error "拒绝启动：HOST 非回环但 ADMIN_PASSWORD 为空（免认证模式禁止对外监听）。"
+    error "请在 .env.local 设置 ADMIN_PASSWORD（及建议 JWT_SECRET=openssl rand -hex 32），"
+    error "或临时 ALLOW_NO_AUTH=1 强制放行（自担风险）。"
+    exit 1
+fi
+
 # ---- 4. 启动 Uvicorn ----
 # 容器内必须监听 0.0.0.0（docker 端口映射不回环）；宿主机直跑时默认 127.0.0.1
 log "启动 eScan 服务 (http://0.0.0.0:5050)"
