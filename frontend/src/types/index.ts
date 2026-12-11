@@ -129,6 +129,8 @@ export interface VulnerabilityItem {
   icp_domain: string | null;
   icp_number: string | null;
   icp_company: string | null;
+  /** 分组去重后该行折叠的原始命中数（主域 × 漏洞 × 备案号 去重口径） */
+  hit_count: number;
 }
 
 export interface VulnerabilityListResponse {

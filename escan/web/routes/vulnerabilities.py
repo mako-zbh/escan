@@ -63,7 +63,7 @@ def vulnerabilities_export(
             f"请缩小筛选范围（严重度/关键词/备案）获取完整数据\n"
         )
     writer = csv.writer(output)
-    writer.writerow(["漏洞名称", "严重度", "资产URL", "域名", "ICP备案号", "备案主体", "扫描时间"])
+    writer.writerow(["漏洞名称", "严重度", "资产URL", "域名", "ICP备案号", "备案主体", "扫描时间", "命中次数"])
     for row in rows:
         writer.writerow([
             row.get("vuln_name", ""),
@@ -73,6 +73,7 @@ def vulnerabilities_export(
             row.get("icp_number", ""),
             row.get("icp_company", ""),
             row.get("scanned_at", ""),
+            row.get("hit_count", ""),
         ])
 
     csv_content = output.getvalue()

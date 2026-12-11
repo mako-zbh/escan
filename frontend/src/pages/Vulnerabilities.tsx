@@ -19,7 +19,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Download } from 'lucide-react';
 
 const PAGE_SIZE = 40;
-const COLUMN_COUNT = 7;
+const COLUMN_COUNT = 8;
 
 export default function Vulnerabilities() {
   const [offset, setOffset] = useState(0);
@@ -80,6 +80,7 @@ export default function Vulnerabilities() {
                 <TableHead>备案号</TableHead>
                 <TableHead>备案主体</TableHead>
                 <TableHead>扫描时间</TableHead>
+                <TableHead>命中</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -121,6 +122,9 @@ export default function Vulnerabilities() {
                     <TableCell>{v.icp_number || '-'}</TableCell>
                     <TableCell>{v.icp_company || '-'}</TableCell>
                     <TableCell>{formatDateTime(v.scanned_at)}</TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {(v.hit_count ?? 1) > 1 ? `×${v.hit_count}` : '-'}
+                    </TableCell>
                   </TableRow>
                 ))
               )}

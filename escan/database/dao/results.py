@@ -162,7 +162,47 @@ _VULN_ICP_LATERAL = f"""LEFT JOIN LATERAL (
 
 # 漏洞列表/导出的 SELECT 列（列名与行值按序配对）
 _VULN_ROW_COLUMNS = ("vuln_name", "severity", "asset", "scanned_at",
-                     "icp_domain", "icp_number", "icp_company")
+                     "icp_domain", "icp_number", "icp_company", "hit_count")
+
+# 主域提取（近似 PSL）：IP 原样返回；二级公有后缀（com.cn / co.uk 等）取末三段；
+# 其余取末两段。仅覆盖本项目数据常见 TLD 形态，无第三方 PSL 依赖。
+# __HOST__ 为 token 注入（不用 f-string/format：表达式含 '{}'、'^' 等易冲突字符）
+_ROOT_DOMAIN_EXPR = """CASE
+    WHEN __HOST__ ~ '^\\d{1,3}(\\.\\d{1,3}){3}$' THEN __HOST__
+    WHEN lower(__HOST__) ~ '\\.(com|net|org|gov|edu|ac)\\.(cn|uk|jp|hk|tw|kr|mo)$'
+        THEN (regexp_match(__HOST__, '[^.]+\\.[^.]+\\.[^.]+$'))[1]
+    ELSE (regexp_match(__HOST__, '[^.]+\\.[^.]+$'))[1]
+END""".replace("__HOST__", _VULN_HOST_EXPR)
+
+# 组内严重度取最高（文本 MAX 会按字母序，需显式映射等级）
+_SEVERITY_RANK_EXPR = """CASE sr.severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4
+    WHEN 'medium' THEN 3 WHEN 'low' THEN 2 WHEN 'info' THEN 1 ELSE 0 END"""
+
+_SEVERITY_DECODE_EXPR = """CASE MAX(severity_rank) WHEN 5 THEN 'critical' WHEN 4 THEN 'high'
+    WHEN 3 THEN 'medium' WHEN 2 THEN 'low' WHEN 1 THEN 'info' END"""
+
+
+def _vuln_base_sql(where_clause: str) -> str:
+    """漏洞行基础查询（去重前的行级数据，列表/导出/计数共用）。
+
+    过滤条件在行级生效（has_icp=1 先筛出有备案的行，再按组折叠）。
+    """
+    return f"""
+        SELECT pt.name AS vuln_name,
+               sr.template_id,
+               sr.severity,
+               {_SEVERITY_RANK_EXPR} AS severity_rank,
+               sr.matched_url AS asset,
+               sr.scanned_at,
+               ir.icp_domain,
+               ir.icp_number,
+               ir.icp_company,
+               {_ROOT_DOMAIN_EXPR} AS root_domain
+        FROM scan_results sr
+        JOIN poc_templates pt ON pt.template_id = sr.template_id
+        {_VULN_ICP_LATERAL}
+        {where_clause}
+    """
 
 
 def _build_vuln_where(severity: str, search: str, has_icp: str) -> tuple[str, list]:
@@ -195,32 +235,40 @@ def _build_vuln_where(severity: str, search: str, has_icp: str) -> tuple[str, li
 
 def list_vulnerabilities(cursor: Any, limit: int, offset: int, severity: str = "",
                          search: str = "", has_icp: str = "") -> tuple[list[dict], int]:
-    """漏洞列表（筛选 + 分页），返回 (items, total)。"""
+    """漏洞列表（筛选 + 分组去重 + 分页），返回 (items, total)。
+
+    去重口径（用户规则）：同一主域 × 同一漏洞（模板）× 同一备案号只出一行。
+    组内取最新 URL 作代表、严重度取最高，hit_count 为被折叠的原始命中数；
+    过滤（severity/search/has_icp）在行级生效后再折叠。
+    """
     if cursor is None:
         return [], 0
     where_clause, params = _build_vuln_where(severity, search, has_icp)
 
     cursor.execute(f"""
-        SELECT COUNT(*)
-        FROM scan_results sr
-        JOIN poc_templates pt ON pt.template_id = sr.template_id
-        {where_clause}
+        SELECT COUNT(*) FROM (
+            SELECT DISTINCT {_ROOT_DOMAIN_EXPR} AS root_domain, sr.template_id, ir.icp_number
+            FROM scan_results sr
+            JOIN poc_templates pt ON pt.template_id = sr.template_id
+            {_VULN_ICP_LATERAL}
+            {where_clause}
+        ) t
     """, params)
     total = cursor.fetchone()[0]
 
     cursor.execute(f"""
-        SELECT pt.name AS vuln_name,
-               sr.severity,
-               sr.matched_url AS asset,
-               sr.scanned_at,
-               ir.icp_domain,
-               ir.icp_number,
-               ir.icp_company
-        FROM scan_results sr
-        JOIN poc_templates pt ON pt.template_id = sr.template_id
-        {_VULN_ICP_LATERAL}
-        {where_clause}
-        ORDER BY sr.scanned_at DESC
+        WITH base AS ({_vuln_base_sql(where_clause)})
+        SELECT vuln_name,
+               {_SEVERITY_DECODE_EXPR} AS severity,
+               (array_agg(asset ORDER BY scanned_at DESC NULLS LAST, asset ASC))[1] AS asset,
+               MAX(scanned_at) AS scanned_at,
+               MAX(icp_domain) AS icp_domain,
+               icp_number,
+               MAX(icp_company) AS icp_company,
+               COUNT(*) AS hit_count
+        FROM base
+        GROUP BY root_domain, template_id, vuln_name, icp_number
+        ORDER BY MAX(scanned_at) DESC NULLS LAST
         LIMIT %s OFFSET %s
     """, params + [limit, offset])
 
@@ -230,9 +278,9 @@ def list_vulnerabilities(cursor: Any, limit: int, offset: int, severity: str = "
 
 def export_vulnerabilities(cursor: Any, severity: str = "", search: str = "",
                            has_icp: str = "", limit: int = 0) -> list[dict]:
-    """漏洞全量导出行（CSV 导出用，筛选条件同列表）。
+    """漏洞全量导出行（CSV 导出用，去重口径与列表一致）。
 
-    limit > 0 时按 scanned_at 倒序截断前 N 行（EXPORT_MAX_ROWS 内存上限）。
+    limit > 0 时按 scanned_at 倒序截断前 N 组（EXPORT_MAX_ROWS 内存上限）。
     """
     if cursor is None:
         return []
@@ -240,18 +288,18 @@ def export_vulnerabilities(cursor: Any, severity: str = "", search: str = "",
 
     limit_clause = "LIMIT %s" if limit and limit > 0 else ""
     cursor.execute(f"""
-        SELECT pt.name AS vuln_name,
-               sr.severity,
-               sr.matched_url AS asset,
-               sr.scanned_at,
-               ir.icp_domain,
-               ir.icp_number,
-               ir.icp_company
-        FROM scan_results sr
-        JOIN poc_templates pt ON pt.template_id = sr.template_id
-        {_VULN_ICP_LATERAL}
-        {where_clause}
-        ORDER BY sr.scanned_at DESC
+        WITH base AS ({_vuln_base_sql(where_clause)})
+        SELECT vuln_name,
+               {_SEVERITY_DECODE_EXPR} AS severity,
+               (array_agg(asset ORDER BY scanned_at DESC NULLS LAST, asset ASC))[1] AS asset,
+               MAX(scanned_at) AS scanned_at,
+               MAX(icp_domain) AS icp_domain,
+               icp_number,
+               MAX(icp_company) AS icp_company,
+               COUNT(*) AS hit_count
+        FROM base
+        GROUP BY root_domain, template_id, vuln_name, icp_number
+        ORDER BY MAX(scanned_at) DESC NULLS LAST
         {limit_clause}
     """, params + [limit] if limit_clause else params)
 

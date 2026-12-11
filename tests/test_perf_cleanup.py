@@ -171,9 +171,9 @@ class TestExportLimit:
         lines = text.splitlines()
         assert lines[0].startswith("#") and "2" in lines[0]
         assert [ln for ln in lines if not ln.startswith("#")] == [
-            "漏洞名称,严重度,资产URL,域名,ICP备案号,备案主体,扫描时间",
-            "v0,high,http://x/0,,,,2026-01-01",
-            "v1,high,http://x/1,,,,2026-01-01",
+            "漏洞名称,严重度,资产URL,域名,ICP备案号,备案主体,扫描时间,命中次数",
+            "v0,high,http://x/0,,,,2026-01-01,",
+            "v1,high,http://x/1,,,,2026-01-01,",
         ]
 
     def test_route_under_limit_no_notice(self, monkeypatch):
