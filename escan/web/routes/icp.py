@@ -23,6 +23,7 @@ from ._common import (
     _serialize,
     _thread_kinds,
     logger,
+    register_thread,
 )
 
 router = APIRouter()
@@ -86,8 +87,7 @@ def _start_icp_enrich_thread(task_id: str, only_missing: bool, vuln_only: bool,
             sse_manager.close_task_sync(f"{task_id}:logs")
 
     t = threading.Thread(target=_run, daemon=True)
-    _thread_kinds[task_id] = "intel"
-    _scan_threads[task_id] = t
+    register_thread(task_id, t, "intel")
     t.start()
 
 

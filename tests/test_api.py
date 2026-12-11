@@ -188,6 +188,68 @@ class TestConcurrencyLimits:
                            headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 429
 
+    def test_resume_scan_over_limit_429(self, client, monkeypatch):
+        """回归：resume 曾绕过并发上限 —— 续跑与新启动一样受 _check_concurrency 约束。"""
+        import contextlib
+
+        from escan.web import routes
+        from escan.web.routes import scans
+
+        class FakeCur:
+            def execute(self, *a, **k):
+                pass
+
+            def fetchone(self):
+                return ("categorized", "fofa", "stopped", "/tmp")
+
+        @contextlib.contextmanager
+        def fake_cursor():
+            yield FakeCur()
+
+        monkeypatch.setattr(scans, "get_cursor", fake_cursor)
+        monkeypatch.setattr(scans, "_run_scan_bg", lambda *a, **kw: None)
+        self._fill(monkeypatch, "scan", 2, routes)  # 默认上限 2
+        token = _login(client)
+        resp = client.post(
+            "/api/scans/44444444-4444-4444-4444-444444444444/resume",
+            headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 429
+        assert "上限" in resp.json()["detail"]
+
+    def test_resume_registers_scan_kind(self, client, monkeypatch):
+        """回归：resume 线程必须登记 _thread_kinds，否则不参与并发统计。"""
+        import contextlib
+
+        from escan.web import routes
+        from escan.web.routes import scans
+
+        tid = "44444444-4444-4444-4444-444444444444"
+
+        class FakeCur:
+            def execute(self, *a, **k):
+                pass
+
+            def fetchone(self):
+                return ("categorized", "fofa", "stopped", "/tmp")
+
+        @contextlib.contextmanager
+        def fake_cursor():
+            yield FakeCur()
+
+        monkeypatch.setattr(scans, "get_cursor", fake_cursor)
+        monkeypatch.setattr(scans, "_run_scan_bg", lambda *a, **kw: None)
+        token = _login(client)
+        resp = client.post(
+            f"/api/scans/{tid}/resume",
+            headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200
+        try:
+            assert routes._thread_kinds.get(tid) == "scan"
+            assert tid in routes._scan_threads
+        finally:
+            routes._scan_threads.pop(tid, None)
+            routes._thread_kinds.pop(tid, None)
+
     def test_dead_threads_not_counted(self, client, monkeypatch):
         from escan.web import routes
         from escan.web.routes import scans

@@ -15,7 +15,6 @@ from dataclasses import dataclass
 import requests
 
 from .. import config
-from ..config import FOFA_OFFICIAL_API
 from ..logging_config import get_logger
 from ..utils.proxy import get_proxy, proxy_guard
 from ..utils.retry import retry
@@ -527,7 +526,8 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
     try:
         with proxy_guard(proxies):
             resp = requests.get(
-                FOFA_OFFICIAL_API, params=params, timeout=180, proxies=proxies,
+                config.get("FOFA_OFFICIAL_API"),  # 运行时读取，热重载生效
+                params=params, timeout=180, proxies=proxies,
             )
     except requests.exceptions.ConnectionError:
         _note_conn_failure()

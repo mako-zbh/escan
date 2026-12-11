@@ -190,15 +190,20 @@ async def sse_log_generator(task_id: str):
     queue = await sse_manager.subscribe(f"{task_id}:logs")
 
     # 2) 读 DB 历史日志（最新 100 条），记录最大 id 作为去重水位线
+    #    DB I/O 必须放线程池：同步查询在 async 生成器里会阻塞整个 event loop，
+    #    卡住所有 SSE 客户端与 async 路由
     from ..database.connection import get_cursor as _gc
     from ..database.dao import get_scan_logs as _get_logs
-    history: list[dict] = []
-    high_watermark = 0
-    with _gc() as cur:
-        if cur is not None:
-            history = _get_logs(cur, task_id, limit=100, offset=0)
-    if history:
-        high_watermark = max((log.get("id") or 0) for log in history)
+
+    def _fetch_history() -> tuple[list[dict], int]:
+        history: list[dict] = []
+        with _gc() as cur:
+            if cur is not None:
+                history = _get_logs(cur, task_id, limit=100, offset=0)
+        high = max((log.get("id") or 0) for log in history) if history else 0
+        return history, high
+
+    history, high_watermark = await asyncio.to_thread(_fetch_history)
 
     # 3) 按时间正序回放历史（DB 是 DESC，需反转）
     yield f"event: connected\ndata: {json.dumps({'task_id': task_id})}\n\n"

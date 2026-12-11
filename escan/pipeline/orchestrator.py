@@ -12,6 +12,7 @@ Step 4: IP → ICP 备案查询（按模板名分段）
 
 import json
 import os
+import queue
 import threading
 from pathlib import Path
 
@@ -36,6 +37,62 @@ from .nuclei import scan as nuclei_scan_fn
 
 logger = get_logger("pipeline.orchestrator")
 
+# --- 扫描日志批量写入：单写线程 + 有界队列 --------------------------------
+# 原实现每条日志借一次池连接+commit（nuclei 每行 stderr 一条），
+# 日志突发会挤占连接池（并发下放大为池耗尽）。改为入队，
+# 由后台单写线程聚批后单连接单事务落库；SSE 推送仍即时。
+_LOG_QUEUE: "queue.Queue" = queue.Queue(maxsize=20000)
+_LOG_WRITER_STARTED = False
+_LOG_WRITER_LOCK = threading.Lock()
+
+
+def _ensure_log_writer() -> None:
+    """懒启动后台日志写线程（进程级单例，daemon 随主进程退出）。"""
+    global _LOG_WRITER_STARTED
+    if _LOG_WRITER_STARTED:
+        return
+    with _LOG_WRITER_LOCK:
+        if _LOG_WRITER_STARTED:
+            return
+        threading.Thread(target=_log_writer_loop,
+                         name="scan-log-writer", daemon=True).start()
+        _LOG_WRITER_STARTED = True
+
+
+def _log_writer_loop() -> None:
+    """阻塞取首条，聚齐一小批后单连接单事务写完（失败仅记 debug，不重投）。"""
+    from ..database.connection import get_cursor as _get_cursor
+    from ..database.dao import insert_scan_log as _insert_log
+    while True:
+        try:
+            first = _LOG_QUEUE.get(timeout=2.0)
+        except queue.Empty:
+            continue
+        batch = [first]
+        while len(batch) < 200:
+            try:
+                batch.append(_LOG_QUEUE.get_nowait())
+            except queue.Empty:
+                break
+        try:
+            with _get_cursor() as cur:
+                if cur is not None:
+                    for tid, step, level, message in batch:
+                        _insert_log(cur, tid, step, level, message)
+        except Exception as batch_err:
+            logger.debug("批量写扫描日志失败 (%d 条): %s",
+                         len(batch), batch_err, exc_info=True)
+
+
+def _enqueue_scan_log(task_id: str, step: int | None, level: str, message: str) -> None:
+    """日志入队（有界，满则丢弃本条防内存膨胀；DB 长时间不可用时自然截流）。"""
+    _ensure_log_writer()
+    try:
+        _LOG_QUEUE.put_nowait((task_id, step, level, message))
+    except queue.Full:
+        logger.debug("扫描日志队列已满，丢弃: %s", message[:100])
+
+
 # scan_tasks 可更新计数字段白名单（_update_task_step 使用，防止 SQL 拼接注入）
 _TASK_COUNT_COLS = {
     "step1_assets": "step1_assets",
@@ -54,15 +111,13 @@ def _log_scan_event(task_id: str | None, step: int | None, level: str,
     if task_id is None:
         return
     # 1) 写数据库
-    from ..database.connection import get_cursor as _get_cursor
     from ..database.dao import insert_scan_log as _insert_log
     try:
         if cursor is not None:
+            # 调用方已有 cursor（批处理事务内）：直接写，复用其事务
             _insert_log(cursor, task_id, step, level, message)
         else:
-            with _get_cursor() as cur:
-                if cur is not None:
-                    _insert_log(cur, task_id, step, level, message)
+            _enqueue_scan_log(task_id, step, level, message)
     except Exception as _log_err:
         # 任务已被删除 / DB 暂不可用等场景：记录但不中断扫描
         logger.debug("写扫描日志失败 (task=%s): %s", task_id, _log_err, exc_info=True)

@@ -16,6 +16,15 @@ _scan_threads: dict[str, threading.Thread] = {}
 _scan_stop_events: dict[str, threading.Event] = {}
 # 线程种类登记（并发上限用）：task_id → "scan"（nuclei 扫描）| "intel"（ICP 补全/情报同步）
 _thread_kinds: dict[str, str] = {}
+# 注册表写锁：登记是一对写（threads+kinds），并发登记/清理时防 check-then-act 竞态
+_registry_lock = threading.Lock()
+
+
+def register_thread(task_id: str, thread: threading.Thread, kind: str) -> None:
+    """登记后台线程及种类（_check_concurrency 依赖 kind 完整，勿分开写）。"""
+    with _registry_lock:
+        _scan_threads[task_id] = thread
+        _thread_kinds[task_id] = kind
 
 def _alive_count(kind: str) -> int:
     """统计指定种类的存活后台线程数，顺带清理死线程登记。"""

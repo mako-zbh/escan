@@ -20,6 +20,7 @@ from ._common import (
     _scan_threads,
     _thread_kinds,
     logger,
+    register_thread,
 )
 
 router = APIRouter()
@@ -88,8 +89,7 @@ def _start_intel_sync_thread(task_id: str, body: IntelSyncRequest) -> None:
             sse_manager.close_task_sync(f"{task_id}:logs")
 
     t = threading.Thread(target=_run, daemon=True)
-    _thread_kinds[task_id] = "intel"
-    _scan_threads[task_id] = t
+    register_thread(task_id, t, "intel")
     t.start()
 
 

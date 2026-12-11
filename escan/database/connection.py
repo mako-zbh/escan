@@ -12,7 +12,7 @@ import time
 from contextlib import contextmanager
 
 import psycopg2
-from psycopg2.pool import ThreadedConnectionPool
+from psycopg2.pool import PoolError, ThreadedConnectionPool
 
 from .. import config
 from ..logging_config import get_logger
@@ -85,6 +85,10 @@ def _ensure_pool() -> ThreadedConnectionPool | None:
             )
             if password:
                 kwargs["password"] = password
+            stmt_ms = config.getint("DB_STATEMENT_TIMEOUT_MS", "0")
+            if stmt_ms > 0:
+                # 慢查询长期占用池连接是 PoolError（池耗尽）的主要成因之一
+                kwargs["options"] = f"-c statement_timeout={stmt_ms}"
             new_pool = ThreadedConnectionPool(**kwargs)
         except Exception as e:
             _pool_state = "failed"
@@ -133,16 +137,31 @@ def mark_pool_failed(reason: str = "") -> None:
 
 
 def get_connection():
-    """从连接池获取连接，DB 未配置时返回 None。"""
+    """从连接池获取连接，DB 未配置时返回 None。
+
+    池耗尽（PoolError，maxconn 借空）≠ 池死掉：只应有界等待归还，
+    绝不 mark_pool_failed —— 否则一次并发突发（SSE 日志流 + 逐条日志写
+    + API 突发）会把整池打入退避黑障，所有 get_cursor() yield None，
+    日志/结果静默丢失。DB_POOL_WAIT 控制最长等待秒数（<=0 借空即弃）。
+    """
     pool = _ensure_pool()
     if pool is None:
         return None
+    wait_s = max(config.getfloat("DB_POOL_WAIT", "5.0"), 0.0)
+    deadline = time.monotonic() + wait_s
     # 死连接防护：客户端已知关闭的连接直接弃用；
     # 连续借到多个死连接视为池整体失效，标记重建
     tries = 0
     while True:
         try:
             conn = pool.getconn()
+        except PoolError:
+            # 池借空：短暂让出后重试归还的连接；超过有界上限才放弃本次借用
+            if time.monotonic() >= deadline:
+                logger.warning("连接池已借空（maxconn），等待 %.1fs 后放弃本次借用", wait_s)
+                return None
+            time.sleep(0.1)
+            continue
         except Exception as e:
             logger.warning("获取数据库连接失败: %s", e)
             mark_pool_failed(str(e))

@@ -144,3 +144,62 @@ class TestPoolSelfHeal:
         monkeypatch.setattr(connection, "_pool_state", "ok")
         assert connection.get_connection() is None
         assert connection._pool_state == "failed"
+
+
+class TestPoolExhaustion:
+    """池耗尽（PoolError）≠ 池死掉：有界等待归还，绝不 mark_pool_failed。
+
+    回归背景：并发突发（SSE 日志流 + API）借空 maxconn 时，旧实现把
+    PoolError 当致命错误打入 10s 退避，get_cursor() 全部 yield None，
+    日志/结果静默丢失。
+    """
+
+    def test_poolerror_waits_then_returns_conn(self, monkeypatch):
+        from psycopg2.pool import PoolError
+
+        from escan.database import connection
+
+        attempts = {"n": 0}
+
+        class Conn:
+            closed = False
+
+        class FlakyPool:
+            def getconn(self):
+                if attempts["n"] < 2:
+                    attempts["n"] += 1
+                    raise PoolError("connection pool exhausted")
+                return Conn()
+
+        class _Cfg:
+            @staticmethod
+            def getfloat(key, default=""):
+                return 0.5  # 有界等待 0.5s，两次借空约 0.2s 后借到
+
+        monkeypatch.setattr(connection, "_ensure_pool", lambda: FlakyPool())
+        monkeypatch.setattr(connection, "_pool_state", "ok")
+        monkeypatch.setattr(connection, "config", _Cfg)
+        conn = connection.get_connection()
+        assert conn is not None
+        assert connection._pool_state == "ok"  # 未被打入退避
+        connection._conn_owner.pop(id(conn), None)  # 清理测试残留
+
+    def test_pool_exhausted_returns_none_without_marking_failed(self, monkeypatch):
+        from psycopg2.pool import PoolError
+
+        from escan.database import connection
+
+        class FullPool:
+            def getconn(self):
+                raise PoolError("connection pool exhausted")
+
+        class _Cfg:
+            @staticmethod
+            def getfloat(key, default=""):
+                return 0.0  # 不等待，借空立即放弃
+
+        monkeypatch.setattr(connection, "_ensure_pool", lambda: FullPool())
+        monkeypatch.setattr(connection, "_pool_state", "ok")
+        monkeypatch.setattr(connection, "config", _Cfg)
+        assert connection.get_connection() is None
+        assert connection._pool_state == "ok"  # 关键：不 mark_pool_failed

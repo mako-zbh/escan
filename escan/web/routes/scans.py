@@ -37,6 +37,7 @@ from ._common import (
     _sync_output_dir_from_checkpoint,
     _thread_kinds,
     logger,
+    register_thread,
 )
 
 router = APIRouter()
@@ -203,8 +204,7 @@ def trigger_scan(body: ScanTriggerRequest):
             args=(task_id, scan_type, poc, engine, None, region, body.size),
             daemon=True,
         )
-        _thread_kinds[task_id] = "scan"
-        _scan_threads[task_id] = t
+        register_thread(task_id, t, "scan")
         t.start()
         logger.info("启动后台扫描: %s type=%s poc=%s engine=%s region=%s size=%s",
                     task_id, scan_type, poc, engine, region, body.size)
@@ -362,6 +362,9 @@ def resume_scan(task_id: str):
 
         # ICP 补全任务：走 icp_enrich 的断点续跑（范围参数从 checkpoint 恢复）
         if scan_type == "icp-enrich":
+            # 续跑同样占用 intel 并发名额；先检查再置 running，
+            # 避免 429 拒绝后任务状态已被误置为 running
+            _check_concurrency("intel")
             cur.execute(
                 "UPDATE scan_tasks SET status = 'running', error_message = NULL, completed_at = NULL WHERE task_id = %s",
                 (task_id,),
@@ -374,6 +377,9 @@ def resume_scan(task_id: str):
         if not output_dir or not Path(output_dir).is_dir():
             raise HTTPException(status_code=400, detail=f"输出目录不存在: {output_dir}")
 
+        # 续跑与新启动同样占用 scan 并发名额；先检查再置 running，
+        # 避免 429 拒绝后任务状态已被误置为 running
+        _check_concurrency("scan")
         cur.execute(
             "UPDATE scan_tasks SET status = 'running', error_message = NULL, completed_at = NULL WHERE task_id = %s",
             (task_id,),
@@ -390,7 +396,8 @@ def resume_scan(task_id: str):
         args=(task_id, scan_type, poc, engine, output_dir),
         daemon=True,
     )
-    _scan_threads[task_id] = t
+    # 必须登记 kind：否则续跑线程不参与 _check_concurrency 统计，并发上限形同虚设
+    register_thread(task_id, t, "scan")
     t.start()
     logger.info("恢复扫描: %s type=%s engine=%s dir=%s", task_id, scan_type, engine, output_dir)
 
