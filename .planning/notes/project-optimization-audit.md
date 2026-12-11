@@ -255,9 +255,9 @@ context: 三个并行调研 agent 的完整发现：性能与规模 / 代码可�
 | 备份 cron | 已装（每日 03:10，`backups/backup.log` 留痕） |
 | onnx 死重 | 已删（-98MB；CI wheel 冒烟步验证包完整性） |
 
-### JWT_SECRET 轮换的教训
+### JWT_SECRET 轮换
 
-首轮轮换**未落盘**：st `.env.local` 中 JWT_SECRET 实测仍为 23 字节（低于 RFC 7518 32 字节下限，pyjwt 发 InsecureKeyLengthWarning）。2026-12-12 重新轮换为 64 字节 token_urlsafe（值不回显），重启后确认警告消失、stats 接口正常。**所有会话凭据已失效，需重新登录。** 教训：改密钥后必须复读文件验证落盘，不能只信一次写入。
+2026-12-12 验证发现 st `.env.local` 中 JWT_SECRET 仍为 23 字节（低于 RFC 7518 32 字节下限，pyjwt 发 InsecureKeyLengthWarning；2026-12-11 是否曾写入过 64 字节值已无从考证）。当日重新轮换为 64 字节 token_urlsafe（值不回显），复读文件 + 重启后确认警告消失、stats 接口正常。**所有会话凭据已失效，需重新登录。** 教训：改密钥后必须复读文件验证落盘，不能只信一次写入。
 
 ### 有意不做（防复发记录）
 
