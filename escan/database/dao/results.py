@@ -189,7 +189,6 @@ def _vuln_base_sql(where_clause: str) -> str:
     """
     return f"""
         SELECT pt.name AS vuln_name,
-               sr.template_id,
                sr.severity,
                {_SEVERITY_RANK_EXPR} AS severity_rank,
                sr.matched_url AS asset,
@@ -247,7 +246,7 @@ def list_vulnerabilities(cursor: Any, limit: int, offset: int, severity: str = "
 
     cursor.execute(f"""
         SELECT COUNT(*) FROM (
-            SELECT DISTINCT {_ROOT_DOMAIN_EXPR} AS root_domain, sr.template_id, ir.icp_number
+            SELECT DISTINCT {_ROOT_DOMAIN_EXPR} AS root_domain, pt.name AS vuln_name, ir.icp_number
             FROM scan_results sr
             JOIN poc_templates pt ON pt.template_id = sr.template_id
             {_VULN_ICP_LATERAL}
@@ -267,7 +266,7 @@ def list_vulnerabilities(cursor: Any, limit: int, offset: int, severity: str = "
                MAX(icp_company) AS icp_company,
                COUNT(*) AS hit_count
         FROM base
-        GROUP BY root_domain, template_id, vuln_name, icp_number
+        GROUP BY root_domain, vuln_name, icp_number
         ORDER BY MAX(scanned_at) DESC NULLS LAST
         LIMIT %s OFFSET %s
     """, params + [limit, offset])
@@ -298,7 +297,7 @@ def export_vulnerabilities(cursor: Any, severity: str = "", search: str = "",
                MAX(icp_company) AS icp_company,
                COUNT(*) AS hit_count
         FROM base
-        GROUP BY root_domain, template_id, vuln_name, icp_number
+        GROUP BY root_domain, vuln_name, icp_number
         ORDER BY MAX(scanned_at) DESC NULLS LAST
         {limit_clause}
     """, params + [limit] if limit_clause else params)

@@ -165,6 +165,8 @@ class VulnerabilityItem(BaseModel):
     icp_domain: str | None = None
     icp_number: str | None = None
     icp_company: str | None = None
+    # 分组去重后该行折叠的原始命中数（主域 × 漏洞名 × 备案号 口径）
+    hit_count: int = 1
 
 
 class VulnerabilityListResponse(BaseModel):
