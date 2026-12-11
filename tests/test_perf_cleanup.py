@@ -102,7 +102,7 @@ class TestStatsCache:
         r1 = stats_mod.stats()
         r2 = stats_mod.stats()  # TTL 内命中缓存
         assert calls["n"] == 1
-        assert r1 == r2 == {"tasks": 1}
+        assert r1 == r2 == {"tasks": 1, "maintenance_errors": []}
 
         now["t"] += 31  # 超过 30s → 重算
         stats_mod.stats()
@@ -192,9 +192,15 @@ class TestTrgmMigration:
         assert versions == sorted(versions)
         assert len(set(versions)) == len(versions)
 
-    def test_latest_migration_is_trgm(self):
+    def test_latest_migration_is_severity_backfill(self):
         version, desc, sql = MIGRATIONS[-1]
-        assert version == 13  # 上一版为 v12（intel 之后 icp_checked_at）
+        assert version == 14  # v13 trgm 之后的 severity 回填
+        assert "severity" in desc
+        assert "UPDATE scan_results" in sql
+        assert "pt.severity IS NOT NULL" in sql  # 模板无声明的不硬造
+
+    def test_trgm_migration_v13(self):
+        version, desc, sql = next(m for m in MIGRATIONS if m[0] == 13)
         assert "pg_trgm" in desc or "trgm" in desc
         assert "CREATE EXTENSION IF NOT EXISTS pg_trgm" in sql
         assert "DO $$" in sql and "EXCEPTION" in sql  # 扩展不可用时容错
