@@ -4,6 +4,16 @@ import { useTemplates, useSyncTemplates, useStartScan } from '../hooks/queries';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RefreshCw, Play } from 'lucide-react';
+import { useToast } from '../components/toastContext';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
+import type { ScanTriggerRequest } from '../types';
 import FilterBar from '../components/FilterBar';
 import Pagination from '../components/Pagination';
 import { severityBadgeClass } from '../utils/format';
@@ -48,12 +58,31 @@ export default function Templates() {
       return next;
     });
   };
-  const startSelected = () => {
+  // 启动弹窗参数（与扫描页新建任务一致；poc 由勾选模板生成故不提供）
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [scanType, setScanType] = useState<'categorized' | 'categorized-incremental'>('categorized');
+  const [engine, setEngine] = useState<'fofa' | 'hunter'>('fofa');
+  const [region, setRegion] = useState('');
+  const [assetSize, setAssetSize] = useState('100');
+  const { showToast } = useToast();
+
+  const startSelected = async () => {
     if (selected.size === 0) return;
-    scanM.mutate(
-      { type: 'categorized', engine: 'fofa', template_ids: [...selected] },
-      { onSuccess: () => setSelected(new Set()) },
-    );
+    const req: ScanTriggerRequest = {
+      type: scanType,
+      engine,
+      template_ids: [...selected],
+      region: region || undefined,
+      size: parseInt(assetSize, 10) || 100,
+    };
+    try {
+      const res = await scanM.mutateAsync(req);
+      showToast(`扫描已启动: ${res.task_id.slice(-8)}（${selected.size} 个模板）`, 'success');
+      setDialogOpen(false);
+      setSelected(new Set());
+    } catch (e) {
+      showToast(`启动失败: ${e instanceof Error ? e.message : e}`, 'error');
+    }
   };
 
   // TanStack Query：筛选/分页参数进 queryKey，过期响应由缓存层天然丢弃（替代 seqRef）
@@ -82,7 +111,7 @@ export default function Templates() {
           </Button>
           <Button
             size="sm"
-            onClick={startSelected}
+            onClick={() => setDialogOpen(true)}
             disabled={selected.size === 0 || scanM.isPending}
           >
             <Play className="size-4" />
@@ -90,16 +119,7 @@ export default function Templates() {
           </Button>
         </div>
       </div>
-      {scanM.data && (
-        <p className="text-xs text-muted-foreground">
-          扫描任务已启动：{scanM.data.task_id}（可在「扫描」页查看进度）
-        </p>
-      )}
-      {scanM.isError && (
-        <p className="text-xs text-destructive">
-          启动失败：{scanM.error instanceof Error ? scanM.error.message : String(scanM.error)}
-        </p>
-      )}
+
       {syncM.data && (
         <p className="text-xs text-muted-foreground">
           上次同步：共 {syncM.data.total} 个 YAML，新增 {syncM.data.added}，更新 {syncM.data.updated}，跳过 {syncM.data.skipped}（目录 {syncM.data.poc_dir}）
@@ -192,6 +212,71 @@ export default function Templates() {
       </Card>
 
       <Pagination total={total} limit={PAGE_SIZE} offset={offset} onChange={setOffset} />
+
+      {/* 启动参数弹窗：与扫描页新建任务字段一致（poc 由勾选模板生成，不提供） */}
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>启动勾选扫描（{selected.size} 个模板）</DialogTitle>
+            <DialogDescription>
+              仅扫描勾选的模板；模板目录由系统自动生成，其余参数与新建扫描任务一致。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-2">
+            <div className="flex flex-col gap-1.5">
+              <Label>扫描类型</Label>
+              <Select value={scanType} onValueChange={v => setScanType(v === 'categorized-incremental' ? 'categorized-incremental' : 'categorized')}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="categorized">分类扫描 (Categorized)</SelectItem>
+                  <SelectItem value="categorized-incremental">增量扫描 (Incremental)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>引擎</Label>
+              <Select value={engine} onValueChange={v => setEngine(v === 'hunter' ? 'hunter' : 'fofa')}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="fofa">FOFA</SelectItem>
+                  <SelectItem value="hunter">Hunter</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="tpl-scan-region">地域</Label>
+              <Input
+                id="tpl-scan-region"
+                placeholder="可选, 如 CN/北京"
+                value={region}
+                onChange={e => setRegion(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="tpl-scan-size">每模板资产数</Label>
+              <Input
+                id="tpl-scan-size"
+                type="number"
+                min={1}
+                max={10000}
+                value={assetSize}
+                onChange={e => setAssetSize(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialogOpen(false)}>取消</Button>
+            <Button onClick={startSelected} disabled={scanM.isPending}>
+              <Play className="size-4" />
+              {scanM.isPending ? '启动中...' : '启动扫描'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
