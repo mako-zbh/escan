@@ -232,3 +232,33 @@ context: 三个并行调研 agent 的完整发现：性能与规模 / 代码可�
 
 测试新增：test_stats_cache.py（4 用例）、cache DB 路径跳过文件用例、step4 JSONL 读取用例；test_pipeline_parallel / test_orchestrator 断言迁移到 JSONL。test_security_fixes 的 txt 夹具成为旧格式回退路径的活测试。
 
+
+## 整改执行记录 · 第二批（2026-12-12 部署验证完毕）
+
+用户指令「全部开始」（第二批全量：ICP 覆盖率 / severity 回填 / 恢复演练 / 治理可见性 / 警告清理 / 死重清理 / 前端测试）。本地门禁 pytest 382 通过 0 警告、ruff/mypy 干净、前端 vitest 12 + lint + build 通过。st 经 git bundle（32dbb03..616040e）更新并 `docker compose up -d --build` 重建，健康检查通过。
+
+### ICP 备案覆盖率根因（N-4，闭环）
+
+生产 icp_results 仅 2 行（资产 6591）的根因链：step4 对 14 个域名连续跑 MIIT 批查（无节流）触发限流 → **静默返回空** → step4_icp=0；icp_enrich 的 per-host 路径（有节流 + aizhan 兜底）正常但 hit_count 把空条目也计入（日志「写入 3 条」实际入库 1）。三数据源本体经实测均健康（ip138 反查 / MIIT 单查滑块 26ms 过 / aizhan 3/4 命中）。
+
+修复：① step4 批查全空时回退 per-host 路径（≤20 IP、1.5s 间隔、节流复用 `_throttle`/`_wait_cooldown`、支持 stop_event）；② enrich 计数改 rowcount 口径。下个扫描任务观察 icp_count 是否应声涨。
+
+### 部署后 st 实测（2026-12-12）
+
+| 验证项 | 结果 |
+|---|---|
+| schema_version | **14**（v14 迁移启动时自动执行） |
+| scan_results.severity IS NULL | **0**（原 28/28 全空） |
+| severity_dist（/api/stats） | `{'critical': 28}` — 28/28 按 poc_templates 声明回填 |
+| /api/stats.maintenance_errors | 字段存在，`[]`（治理失败可见性已上线） |
+| 备份恢复演练 | **PASS**：escan-20261211-152638.sql.gz 重建入临时 postgres:16-alpine，0 ERROR，四表计数与生产逐一相符（28/6591/2669/2） |
+| 备份 cron | 已装（每日 03:10，`backups/backup.log` 留痕） |
+| onnx 死重 | 已删（-98MB；CI wheel 冒烟步验证包完整性） |
+
+### JWT_SECRET 轮换的教训
+
+首轮轮换**未落盘**：st `.env.local` 中 JWT_SECRET 实测仍为 23 字节（低于 RFC 7518 32 字节下限，pyjwt 发 InsecureKeyLengthWarning）。2026-12-12 重新轮换为 64 字节 token_urlsafe（值不回显），重启后确认警告消失、stats 接口正常。**所有会话凭据已失效，需重新登录。** 教训：改密钥后必须复读文件验证落盘，不能只信一次写入。
+
+### 有意不做（防复发记录）
+
+keyset 分页（等 N-2 阈值触发）、checkpoint 双写、cli print→logger、前端页面拆分、pre-commit、numpy/pillow/ujson/aiohttp 挪 extras（破坏 uv sync 契约）、前端整页测试套件。理由均已在本档上文。
