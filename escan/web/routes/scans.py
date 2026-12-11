@@ -51,6 +51,53 @@ public_router = APIRouter()
 
 # --- Scans ---
 
+def _resolve_template_ids_poc(template_ids: list[str]) -> str:
+    """勾选的模板 ID → 临时 POC 目录（符号链接）。
+
+    勾选扫描要求「精确选这几个模板」，而现有 filter 是子串匹配（id/name/tags/query）
+    会误伤（如 cve-2024-1 命中 cve-2024-12），因此改为：
+    从 poc_templates 取登记的 file_path，symlink 到 output/pipeline/selected-*，
+    以该目录作为本次扫描的 poc 根。目录随 output 持久化，resume 仍可用。
+    """
+    from pathlib import Path as _P
+    from uuid import uuid4
+
+    from ... import config
+    from ...database.dao import get_poc_template_files
+
+    if not template_ids:
+        raise HTTPException(status_code=400, detail="template_ids 为空")
+
+    poc_root = _P(str(config.POC_DIR)).resolve()
+    with get_cursor() as cur:
+        if cur is None:
+            raise HTTPException(status_code=503, detail="database not available")
+        found = get_poc_template_files(cur, template_ids)
+
+    missing = [tid for tid in template_ids if not found.get(tid)]
+    if missing:
+        preview = ", ".join(missing[:8]) + ("…" if len(missing) > 8 else "")
+        raise HTTPException(
+            status_code=404,
+            detail=f"模板未登记或无文件路径（先在模板库页「同步模板目录」）: {preview}",
+        )
+
+    staging = _P(config.OUTPUT_DIR) / "pipeline" / f"selected-{uuid4().hex[:12]}"
+    staging.mkdir(parents=True, exist_ok=True)
+    seen_stems: set[str] = set()
+    for fpath in found.values():
+        src = _P(str(fpath)).resolve()
+        if src != poc_root and poc_root not in src.parents:
+            raise HTTPException(status_code=400, detail=f"模板路径越界（不在 POC 目录内）: {fpath}")
+        if src.stem in seen_stems:
+            raise HTTPException(
+                status_code=400,
+                detail=f"存在同名模板文件（{src.name}），目录扁平化后冲突；请重命名后重试",
+            )
+        seen_stems.add(src.stem)
+        (staging / src.name).symlink_to(src)
+    return str(staging)
+
 def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
                  resume_dir: str | None = None, region: str = "",
                  size: int = 100):
@@ -164,7 +211,6 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
 @router.post("/scans", response_model=ScanTriggerResponse, status_code=200, tags=["Scans"])
 def trigger_scan(body: ScanTriggerRequest):
     scan_type = body.type
-    poc = body.poc or POC_DIR
     engine = body.engine
     region = body.region
 
@@ -173,20 +219,29 @@ def trigger_scan(body: ScanTriggerRequest):
     if engine not in ("fofa", "hunter"):
         raise HTTPException(status_code=400, detail="无效的搜索引擎")
 
+    # 勾选扫描：template_ids 非空时精确解析为 staging 目录（服务端生成，非用户输入）
+    if body.template_ids:
+        poc = _resolve_template_ids_poc(body.template_ids)
+        logger.info("勾选扫描: %d 个模板 → staging %s", len(body.template_ids), poc)
+    else:
+        poc = body.poc or POC_DIR
+
     if not os.path.isdir(poc):
         raise HTTPException(status_code=400, detail=f"POC 目录不存在: {poc}")
 
-    # 限制 poc 为 POC_DIR 子树：防止指向任意含 YAML 的目录
-    # （nuclei 模板支持 code 协议可执行命令）
-    try:
-        poc_real = os.path.realpath(poc)
-        poc_root = os.path.realpath(POC_DIR)
-        if not (poc_real == poc_root or poc_real.startswith(poc_root + os.sep)):
-            raise HTTPException(status_code=400, detail=f"POC 目录必须位于 {POC_DIR} 内")
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="POC 路径无效") from None
+    # 限制用户传入的 poc 为 POC_DIR 子树：防止指向任意含 YAML 的目录
+    # （nuclei 模板支持 code 协议可执行命令）。
+    # 勾选扫描的 staging 目录由服务端从已校验的登记路径生成，豁免此检查。
+    if not body.template_ids:
+        try:
+            poc_real = os.path.realpath(poc)
+            poc_root = os.path.realpath(POC_DIR)
+            if not (poc_real == poc_root or poc_real.startswith(poc_root + os.sep)):
+                raise HTTPException(status_code=400, detail=f"POC 目录必须位于 {POC_DIR} 内")
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=400, detail="POC 路径无效") from None
 
     # region 仅允许普通文字（地域名/国家码），拒绝可注入 FOFA 语法的字符
     if region and any(c in region for c in '"\'&|()='):

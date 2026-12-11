@@ -72,6 +72,7 @@ from .tasks import prune_old_scan_data as prune_old_scan_data
 from .tasks import reap_stale_tasks as reap_stale_tasks
 from .tasks import update_scan_task_output_dir as update_scan_task_output_dir
 from .templates import get_poc_template as get_poc_template
+from .templates import get_poc_template_files as get_poc_template_files
 from .templates import get_template_detail as get_template_detail
 from .templates import list_template_domains as list_template_domains
 from .templates import list_template_icp as list_template_icp

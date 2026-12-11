@@ -14,6 +14,11 @@ class ScanTriggerRequest(BaseModel):
     poc: str | None = None
     region: str = ""
     size: int = Field(default=100, ge=1, le=10000, description="每模板资产数")
+    template_ids: list[str] = Field(
+        default_factory=list,
+        max_length=500,
+        description="勾选的模板 ID；非空时仅扫描这些模板（精确选择，优先于 poc）",
+    )
 
 
 class ScanTriggerResponse(BaseModel):

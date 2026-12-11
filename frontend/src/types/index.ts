@@ -152,6 +152,8 @@ export interface ScanTriggerRequest {
   poc?: string;
   region?: string;
   size?: number;
+  /** 勾选的模板 ID；非空时仅扫描这些模板（精确选择） */
+  template_ids?: string[];
 }
 
 export interface ScanTriggerResponse {

@@ -42,6 +42,17 @@ def upsert_poc_template(cursor: Any, data: dict) -> bool:
     return _ok(cursor.rowcount)
 
 
+def get_poc_template_files(cursor: Any, template_ids: list[str]) -> dict[str, str | None]:
+    """批量查模板登记的文件路径（勾选扫描用）；未登记的 ID 不在返回 dict 中。"""
+    if cursor is None or not template_ids:
+        return {}
+    cursor.execute(
+        "SELECT template_id, file_path FROM poc_templates WHERE template_id = ANY(%s)",
+        (list(template_ids),),
+    )
+    return {row[0]: row[1] for row in cursor.fetchall()}
+
+
 def get_poc_template(cursor: Any, template_id: str) -> dict | None:
     if cursor is None:
         return None
