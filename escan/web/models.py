@@ -289,6 +289,10 @@ class ProxyTestResponse(BaseModel):
 
 class ProxyBatchTestRequest(BaseModel):
     urls: list[str] = Field(min_length=1, description="待测试的代理 URL 列表")
+    mark_pool: bool = Field(
+        default=False,
+        description="True 时把测试结果回写到代理池（成功清零/失败计数→冷却），健康检查按钮用",
+    )
 
 
 class ProxyBatchAddRequest(BaseModel):

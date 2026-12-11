@@ -268,6 +268,18 @@ async def proxy_batch_test(body: ProxyBatchTestRequest):
     tasks = [_test_one(u) for u in body.urls]
     results = await asyncio.gather(*tasks)
 
+    # 健康检查模式：把结果回写代理池（成功清零失败计数；失败累加→达阈值冷却），
+    # 使池状态与真实连通性同步。添加前验证等场景（mark_pool=False）不产生副作用。
+    if body.mark_pool:
+        from ...utils.proxy import mark_proxy_failure, mark_proxy_success
+
+        for r in results:
+            proxy_dict = {"http": r["url"], "https": r["url"]}
+            if r["success"]:
+                mark_proxy_success(proxy_dict)
+            else:
+                mark_proxy_failure(proxy_dict)
+
     success_count = sum(1 for r in results if r["success"])
     return ProxyBatchTestResponse(
         results=[ProxyTestResponse(**r) for r in results],

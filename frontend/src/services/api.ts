@@ -233,10 +233,10 @@ export const updateProxyToggles = (toggles: Record<string, boolean | null>) =>
     body: JSON.stringify(toggles),
   });
 
-export const batchTestProxies = (urls: string[]) =>
+export const batchTestProxies = (urls: string[], markPool: boolean = false) =>
   fetchJSON<import('../types').ProxyBatchTestResponse>('/proxy/batch-test', {
     method: 'POST',
-    body: JSON.stringify({ urls }),
+    body: JSON.stringify({ urls, mark_pool: markPool }),
   });
 
 export const batchAddProxies = (urls: string[], testBeforeAdd: boolean = false) =>

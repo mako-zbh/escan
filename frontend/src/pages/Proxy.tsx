@@ -24,7 +24,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import {
-  Globe, LoaderCircle, Clock, Trash2, Plus, FlaskConical,
+  Globe, LoaderCircle, Clock, Trash2, Plus, FlaskConical, Activity,
   CheckCircle2, XCircle, Loader2, Save, ListChecks,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -48,7 +48,7 @@ const TOGGLE_ITEMS: { key: ToggleKey; label: string; desc: string }[] = [
 export default function Proxy() {
   const { showToast } = useToast();
   // 状态走 TanStack Query（变更后自动失效刷新）；开关保留本地编辑态
-  const { data: status, isLoading } = useProxyStatus();
+  const { data: status, isLoading, refetch: refetchStatus } = useProxyStatus();
   const qc = useQueryClient();
   const [addUrl, setAddUrl] = useState('');
   const [testing, setTesting] = useState<string | null>(null);
@@ -58,6 +58,9 @@ export default function Proxy() {
   const [testBeforeAdd, setTestBeforeAdd] = useState(false);
   const [batchTesting, setBatchTesting] = useState(false);
   const [batchAdding, setBatchAdding] = useState(false);
+  // 健康检查：url → 测试结果；随池状态联动（成功清零/失败冷却）
+  const [healthChecking, setHealthChecking] = useState(false);
+  const [healthResults, setHealthResults] = useState<Record<string, ProxyBatchTestResult>>({});
   const [batchResults, setBatchResults] = useState<ProxyBatchTestResult[] | null>(null);
   const [toggles, setToggles] = useState<ToggleState | null>(null);
   const togglesBase = toggles ?? status?.toggles ?? TOGGLE_DEFAULTS;
@@ -124,6 +127,34 @@ export default function Proxy() {
 
   // --- Batch handlers ---
   const batchUrls = batchInput.split('\n').map(l => l.trim()).filter(Boolean);
+  const handleHealthCheck = async () => {
+    if (proxies.length === 0 || healthChecking) return;
+    setHealthChecking(true);
+    setHealthResults({});
+    try {
+      const merged: Record<string, ProxyBatchTestResult> = {};
+      // batch-test 上限 200/次，超出分块顺序测试
+      const CHUNK = 200;
+      let ok = 0;
+      for (let i = 0; i < proxies.length; i += CHUNK) {
+        const urls = proxies.slice(i, i + CHUNK).map(p => p.url);
+        const res = await batchTestProxies(urls, true);
+        res.results.forEach(r => { merged[r.url] = r; if (r.success) ok += 1; });
+      }
+      setHealthResults(merged);
+      showToast(
+        `健康检查完成: ${ok}/${proxies.length} 可用` +
+        (ok < proxies.length ? `，失败项已计入池冷却计数` : ''),
+        ok === proxies.length ? 'success' : 'info',
+      );
+      await refetchStatus();   // 池计数已回写，刷新状态表
+    } catch (e) {
+      showToast(`健康检查失败: ${e instanceof Error ? e.message : e}`, 'error');
+    } finally {
+      setHealthChecking(false);
+    }
+  };
+
 
   const handleBatchTest = async () => {
     if (batchUrls.length === 0) return;
@@ -357,11 +388,28 @@ export default function Proxy() {
       {/* ④ 代理列表 */}
       <Card>
         <CardHeader>
-          <CardTitle>代理列表</CardTitle>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <CardTitle>代理列表</CardTitle>
+            {proxies.length > 0 && (
+              <CardDescription>文件: {status?.file_path ?? '-'}</CardDescription>
+            )}
+          </div>
           {proxies.length > 0 && (
-            <CardDescription>文件: {status?.file_path ?? '-'}</CardDescription>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleHealthCheck}
+              disabled={healthChecking}
+            >
+              {healthChecking
+                ? <Loader2 className="size-4 animate-spin" />
+                : <Activity className="size-4" />}
+              {healthChecking ? '检测中...' : `健康检查 (${proxies.length})`}
+            </Button>
           )}
-        </CardHeader>
+        </div>
+      </CardHeader>
         <CardContent>
           {proxies.length === 0 ? (
             <p className="text-sm text-muted-foreground">暂无代理 — 请添加代理 URL 或编辑 proxies.txt</p>
@@ -370,6 +418,7 @@ export default function Proxy() {
               <TableHeader>
                 <TableRow>
                   <TableHead>代理 URL</TableHead>
+                  <TableHead className="w-28">健康检查</TableHead>
                   <TableHead className="w-24">失败次数</TableHead>
                   <TableHead className="w-28">状态</TableHead>
                   <TableHead className="w-16 text-right">操作</TableHead>
@@ -389,6 +438,21 @@ export default function Proxy() {
                           </TooltipTrigger>
                           <TooltipContent>{p.url}</TooltipContent>
                         </Tooltip>
+                      </TableCell>
+                      <TableCell>
+                        {(() => {
+                          const h = healthResults[p.url];
+                          if (!h) return <span className="text-xs text-muted-foreground">-</span>;
+                          return h.success ? (
+                            <Badge className="bg-emerald-500/15 text-emerald-400">
+                              {h.latency_ms} ms
+                            </Badge>
+                          ) : (
+                            <Badge className="bg-red-500/15 text-red-400">
+                              失败
+                            </Badge>
+                          );
+                        })()}
                       </TableCell>
                       <TableCell className="font-mono text-xs">{p.failures}</TableCell>
                       <TableCell>
