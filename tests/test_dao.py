@@ -196,8 +196,6 @@ class TestBuildVulnWhere:
 # ---------------------------------------------------------------------------
 # 模板分类（tags 自动分类）：列表 category 筛选 + 分类分布
 # ---------------------------------------------------------------------------
-from escan.database.dao import list_template_categories as _ltc
-from escan.database.dao import list_templates as _lt
 
 
 def _row12():
