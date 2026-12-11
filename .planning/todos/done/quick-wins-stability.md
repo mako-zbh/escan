@@ -2,10 +2,15 @@
 title: 稳定性快赢批（5 项独立修复）
 date: 2026-12-11
 priority: high
+status: done
+completed: 2026-12-11
+commit: 652a5a6
 context: 来自全项目优化调研（见 notes/project-optimization-audit.md），全部独立可修、不依赖重构，目标是消除静默丢数据与并发失控隐患。
 ---
 
 # 稳定性快赢批
+
+> ✅ **已完成**（commit 652a5a6）：5 项全部落地，新增 4 个回归测试，全套 252 测试绿 + ruff/mypy 干净。
 
 ## 1. 连接池耗尽 ≠ 池死掉 ⭐ 最高优先
 - **位置**：`escan/database/connection.py:137-152`

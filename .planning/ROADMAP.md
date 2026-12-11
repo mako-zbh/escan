@@ -2,9 +2,8 @@
 
 > 由 `/gsd:explore 全项目优化方向调研` 产出（2026-12-11）。依据：`.planning/notes/project-optimization-audit.md`。
 
-## 已完成 / 进行中
-
-- [x] 快赢批：稳定性修复（见 `.planning/todos/pending/quick-wins-stability.md`）— 进行中
+- [x] 快赢批：稳定性修复 — ✅ 已完成（commit 652a5a6，2026-12-11）
+- [ ] **下一步：Phase「核心可测试性 + orchestrator 解耦」**（见下方提案）— 待规划
 
 ## Phase 提案
 
