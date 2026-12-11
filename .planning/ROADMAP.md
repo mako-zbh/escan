@@ -8,7 +8,8 @@
 - [x] **Phase 01「核心可测试性 + orchestrator 解耦」— ✅ 已完成（2026-12-11，VERIFICATION: passed）**
   - Wave1 测试防线 `38d19fe` / Wave2 拆分+事件总线 `57800d2` / Wave3 dao 收拢 `608f4f5` / Wave4 ICP 收敛 `f371a1f`
   - 详见 `.planning/phases/01-core-testability-decouple/01-VERIFICATION.md`
-- [ ] **下一步：pipeline-parallelization seed 已解锁**（触发条件满足）——管线并行化开工前先写 PLAN
+- [ ] **Phase 02「管线并行化」— 进行中**（seed 已解锁，2026-12-11 启动）
+  - 计划：`.planning/phases/02-pipeline-parallelization/`（Step1/2/4 跨模板有界并行，worker 数 env 可调，限速/配额语义不变）
 
 ## Phase 提案（已执行完毕，留档）
 
