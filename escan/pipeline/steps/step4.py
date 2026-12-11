@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -166,13 +167,17 @@ def run_categorized_step4(out_dir: Path, task_id: str | None = None,
                           processed_templates: set | None = None,
                           stop_event: threading.Event | None = None,
                           id_map: dict[str, str] | None = None) -> int:
-    """分类 Step 4：从 nuclei_results.txt 按模板名分组提取 host，分别 ICP 查询。
+    """分类 Step 4：从合并结果按模板名分组提取 host，分别 ICP 查询。
+
+    输入优先 nuclei_results.jsonl（新格式，每行 {"template", "template_id",
+    "raw"}）；旧输出目录（--step 4 恢复历史任务）回退 nuclei_results.txt。
 
     并行：SCAN_STEP4_WORKERS > 1 时跨模板有界并行（默认 2）。
     """
-    nuclei_file = out_dir / "nuclei_results.txt"
+    jsonl_file = out_dir / "nuclei_results.jsonl"
+    nuclei_file = jsonl_file if jsonl_file.is_file() else out_dir / "nuclei_results.txt"
     if not nuclei_file.is_file():
-        logger.error("nuclei_results.txt 不存在: %s", nuclei_file)
+        logger.error("合并结果文件不存在（nuclei_results.jsonl / .txt）: %s", out_dir)
         return 0
 
     # 恢复模式：从已有 icp_results.txt 解析已处理的模板
@@ -183,30 +188,46 @@ def run_categorized_step4(out_dir: Path, task_id: str | None = None,
             if line.startswith("模板: "):
                 already_processed.add(line[4:].strip())
 
-    # 从 nuclei_results.txt 按模板名分组提取 host
-    # 格式: [template_name] [protocol] [severity] url
+    # 按模板名分组提取 host。host 提取对两种格式统一：在行内找 http(s)
+    # URL 前缀子串（nuclei JSON 行内同样含完整 URL，无需解析 JSON 结构）
     template_hosts: dict[str, set[str]] = {}
-    for line in nuclei_file.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or not line.startswith("["):
-            continue
-        end = line.find("]")
-        if end == -1:
-            continue
-        template_name = line[1:end]
 
+    def _collect_host(template_name: str, raw_line: str) -> None:
         for prefix in ("http://", "https://"):
-            idx = line.find(prefix)
+            idx = raw_line.find(prefix)
             if idx != -1:
-                url_part = line[idx:]
-                r = extract_host_port(url_part)
+                r = extract_host_port(raw_line[idx:])
                 if r:
                     _, hostname, _ = r
                     template_hosts.setdefault(template_name, set()).add(hostname)
                 break
 
+    is_jsonl = nuclei_file == jsonl_file
+    for line in nuclei_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if is_jsonl:
+            # 新格式：每行 {"template", "template_id", "raw"}（step2 写入）
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            tpl_name = str(obj.get("template") or "")
+            raw = str(obj.get("raw") or "")
+            if tpl_name and raw:
+                _collect_host(tpl_name, raw)
+        else:
+            # 旧格式: [template_name] [protocol] [severity] url
+            if not line.startswith("["):
+                continue
+            end = line.find("]")
+            if end == -1:
+                continue
+            _collect_host(line[1:end], line)
+
     if not template_hosts:
-        logger.warning("nuclei_results.txt 中未提取到 host")
+        logger.warning("合并结果中未提取到 host")
         return 0
 
     total_ips = 0

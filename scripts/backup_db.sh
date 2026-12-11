@@ -1,81 +1,27 @@
 #!/usr/bin/env bash
-# ============================================================
-# backup_db.sh — PostgreSQL 数据库备份（pg_dump 包装）
-#
-# 从 .env.local（优先）/ .env 读取 DB_* 连接配置，
-# 输出 gzip 压缩的纯 SQL 备份到 backups/db-YYYYmmdd-HHMMSS.sql.gz。
+# eScan PostgreSQL 备份 — 在服务器项目根目录（compose 所在处）执行。
 #
 # 用法:
-#   ./scripts/backup_db.sh                    # 默认输出 backups/db-<时间戳>.sql.gz
-#   ./scripts/backup_db.sh --output /tmp/dump.sql.gz
+#   ./scripts/backup_db.sh [保留天数，默认 14]
+# 产物:
+#   backups/escan-YYYYmmdd-HHMMSS.sql.gz
+# 定时（crontab -e）:
+#   10 3 * * * cd /path/to/escan && ./scripts/backup_db.sh 14 >> backups/backup.log 2>&1
 #
-# 建议 crontab（每日 03:00 备份，保留近期文件自行清理）:
-#   0 3 * * * cd /path/to/escan && ./scripts/backup_db.sh >> logs/backup.log 2>&1
-#
-# 注意：数据库迁移仅前进、无回滚（见 README「运维」）。
-#       回滚 = 用本脚本生成的备份恢复，请定期验证备份可用。
-# ============================================================
+# 恢复: gunzip -c backups/escan-xxx.sql.gz | docker compose exec -T db psql -U escan -d escan
+# 迁移为 forward-only（无 down），回滚 = 本脚本备份 + 恢复到指定时点。
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+RETAIN_DAYS="${1:-14}"
+cd "$(dirname "$0")/.."
+mkdir -p backups
 
-OUTPUT=""
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --output)
-            [[ $# -ge 2 ]] || { echo "错误: --output 需要一个参数" >&2; exit 1; }
-            OUTPUT="$2"; shift 2 ;;
-        -h|--help)
-            grep '^#' "$0" | head -20; exit 0 ;;
-        *)
-            echo "未知参数: $1（支持 --output <路径>）" >&2; exit 1 ;;
-    esac
-done
+STAMP=$(date +%Y%m%d-%H%M%S)
+OUT="backups/escan-${STAMP}.sql.gz"
 
-# --- 读取 .env.local（优先）/ .env 的 DB_* 配置 ---
-# 优先级与 escan/config.py 一致：env var > .env.local > .env > default
-load_env() {
-    local file="$1" key="$2"
-    # 仅取未注释的 KEY=VALUE 行，不覆盖已有值（保证 .env.local 优先）
-    local val
-    val="$(grep -E "^${key}=" "$file" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
-    if [[ -n "$val" && -z "${!key:-}" ]]; then
-        export "$key=$val"
-    fi
-}
+docker compose exec -T db pg_dump -U escan -d escan | gzip > "$OUT"
+ls -lh "$OUT"
 
-for envfile in "$PROJECT_ROOT/.env.local" "$PROJECT_ROOT/.env"; do
-    [[ -f "$envfile" ]] || continue
-    for key in DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD; do
-        load_env "$envfile" "$key"
-    done
-done
-
-DB_HOST="${DB_HOST:-}"
-DB_PORT="${DB_PORT:-5432}"
-DB_NAME="${DB_NAME:-vulnscan}"
-DB_USER="${DB_USER:-}"
-DB_PASSWORD="${DB_PASSWORD:-}"
-
-if [[ -z "$DB_HOST" || -z "$DB_USER" ]]; then
-    echo "错误: 未配置 DB_HOST / DB_USER（请检查 .env.local 或 .env）" >&2
-    exit 1
-fi
-
-# --- 输出路径 ---
-if [[ -z "$OUTPUT" ]]; then
-    mkdir -p "$PROJECT_ROOT/backups"
-    OUTPUT="$PROJECT_ROOT/backups/db-$(date +%Y%m%d-%H%M%S).sql.gz"
-fi
-mkdir -p "$(dirname "$OUTPUT")"
-
-# --- 执行备份 ---
-echo "备份 $DB_HOST:$DB_PORT/$DB_NAME → $OUTPUT"
-PGPASSWORD="$DB_PASSWORD" pg_dump \
-    -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" \
-    --no-owner --no-privileges \
-    "$DB_NAME" | gzip > "$OUTPUT"
-
-SIZE="$(du -h "$OUTPUT" | cut -f1)"
-echo "完成: $OUTPUT ($SIZE)"
+# 清理超过保留期的旧备份
+find backups -name 'escan-*.sql.gz' -mtime +"${RETAIN_DAYS}" -delete
+echo "备份完成: ${OUT}（保留 ${RETAIN_DAYS} 天）"

@@ -92,24 +92,30 @@ def set_cached_assets(tag: str, assets: list[str], engine: str = "fofa") -> None
     """缓存资产查询结果，同时写入数据库和文件。"""
     query_hash = _hash(tag)
 
-    # 1. 写入数据库
+    # 1. 写入数据库（主路径）
     from ..database.connection import get_cursor
     from ..database.dao import set_cached_assets as db_set
 
+    db_written = False
     with get_cursor() as cur:
         if cur is not None:
             db_set(cur, query_hash, tag, assets, engine)
+            db_written = True
 
-    # 2. 同时写入文件（兼容性）—— 读-改-写串行化
-    with _cache_lock:
-        cache = _load_file_cache()
-        engine_key = _asset_cache_key(engine)
-        cache.setdefault(engine_key, {})
-        cache[engine_key][query_hash] = {
-            "ts": datetime.now(UTC).isoformat(),
-            "assets": assets,
-        }
-        _save_file_cache(cache)
+    # 2. 文件副本仅在 DB 不可用时写入（no-DB 模式的真实回退）。
+    #    DB 正常时跳过：scanned.json 是整文件读-改-写，体积随查询条目 O(N)
+    #    膨胀，增量扫描下每条查询都全量重写一遍。代价：DB 中途不可用的混合
+    #    场景丢最新条目 → 回退未命中时自然重查，仅多一次引擎配额消耗。
+    if not db_written:
+        with _cache_lock:
+            cache = _load_file_cache()
+            engine_key = _asset_cache_key(engine)
+            cache.setdefault(engine_key, {})
+            cache[engine_key][query_hash] = {
+                "ts": datetime.now(UTC).isoformat(),
+                "assets": assets,
+            }
+            _save_file_cache(cache)
 
 
 def get_scan_stats() -> dict:

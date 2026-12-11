@@ -406,10 +406,13 @@ class TestStep2:
         hits = orch.run_categorized_step2(poc, out)
         assert hits == 2
         assert len(calls) == 1
-        # 合并文件带模板名前缀
-        merged = (out / "nuclei_results.txt").read_text()
-        assert "[tpl-b] vuln-1" in merged
-        assert "[tpl-b] vuln-2" in merged
+        # 合并文件为 JSONL，逐行携带模板归属
+        merged_lines = [
+            json.loads(x) for x in
+            (out / "nuclei_results.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert {o["raw"] for o in merged_lines} == {"vuln-1", "vuln-2"}
+        assert {o["template"] for o in merged_lines} == {"tpl-b"}
         # 临时目标文件已清理
         assert not (cat / "_tpl-b_targets.tmp").exists()
 

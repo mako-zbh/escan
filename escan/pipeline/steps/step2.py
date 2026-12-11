@@ -2,11 +2,12 @@
 
 并行化（Phase 02）：跨模板有界线程池（SCAN_STEP2_WORKERS，默认 2，<=1 串行）。
 每模板一个 nuclei 子进程（自身 -c 内部并发），并行即多子进程重叠；
-合并文件 nuclei_results.txt 的行顺序在并行下不确定（逐行解析方不受影响）。
+合并文件 nuclei_results.jsonl 的行顺序在并行下不确定（逐行解析方不受影响）。
 """
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -194,7 +195,6 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
         id_map = build_id_map(poc_path)
 
     total_hits = 0
-    all_lines: list[str] = []
     coverage: dict[str, dict] = {}  # template_name → {was_scanned, hits}
 
     # 统计：有多少模板需要扫描 vs 跳过
@@ -219,46 +219,57 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
 
     filter_kw = [k.strip() for k in filter_str.split(",") if k.strip()] if filter_str else []
 
-    def _merge(r: tuple) -> None:
-        nonlocal total_hits
-        name, lines, entry, hits = r
-        coverage[name] = entry
-        if lines:
-            # 并行下合并顺序为完成顺序（消费方逐行解析，顺序无语义）
-            all_lines.extend(f"[{name}] {line}" for line in lines)
-            total_hits += hits
+    # 合并结果流式落盘为 JSONL：逐模板追加写，不再全量驻留内存（原 O(全部命中)
+    # 内存累积 → O(1)；并行下写入顺序为完成顺序，消费方逐行解析不受影响）
+    merged_file = out_dir / "nuclei_results.jsonl"
+    with merged_file.open("w", encoding="utf-8") as merged_fh:
 
-    workers = config.getint("SCAN_STEP2_WORKERS", "2")
-    if workers <= 1:
-        # 串行路径（workers<=1 逃生舱）
-        for name, tpath in templates.items():
-            try:
-                r = _scan_one_template(
-                    name, tpath, cat_dir, id_map[name], task_id,
-                    skip_existing, stop_event, filter_kw,
-                )
-            except StopScanException:
-                raise
-            if r is not None:
-                _merge(r)
-    else:
-        with ThreadPoolExecutor(max_workers=workers,
-                                thread_name_prefix="scan-step2") as pool:
-            futures = {
-                pool.submit(
-                    _scan_one_template, name, tpath, cat_dir, id_map[name],
-                    task_id, skip_existing, stop_event, filter_kw,
-                ): name
-                for name, tpath in templates.items()
-            }
-            try:
-                for fut in as_completed(futures):
-                    r = fut.result()  # StopScanException / 意外异常在此冒泡
-                    if r is not None:
-                        _merge(r)
-            except StopScanException:
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
+        def _merge(r: tuple) -> None:
+            nonlocal total_hits
+            name, lines, entry, hits = r
+            coverage[name] = entry
+            if lines:
+                # 每行 {"template", "template_id", "raw"}：模板归属结构化
+                # （替代旧 [模板] 行前缀文本格式），raw 保留 nuclei 原始行
+                for line in lines:
+                    merged_fh.write(json.dumps({
+                        "template": name,
+                        "template_id": id_map.get(name, name),
+                        "raw": line,
+                    }, ensure_ascii=False) + "\n")
+                total_hits += hits
+
+        workers = config.getint("SCAN_STEP2_WORKERS", "2")
+        if workers <= 1:
+            # 串行路径（workers<=1 逃生舱）
+            for name, tpath in templates.items():
+                try:
+                    r = _scan_one_template(
+                        name, tpath, cat_dir, id_map[name], task_id,
+                        skip_existing, stop_event, filter_kw,
+                    )
+                except StopScanException:
+                    raise
+                if r is not None:
+                    _merge(r)
+        else:
+            with ThreadPoolExecutor(max_workers=workers,
+                                    thread_name_prefix="scan-step2") as pool:
+                futures = {
+                    pool.submit(
+                        _scan_one_template, name, tpath, cat_dir, id_map[name],
+                        task_id, skip_existing, stop_event, filter_kw,
+                    ): name
+                    for name, tpath in templates.items()
+                }
+                try:
+                    for fut in as_completed(futures):
+                        r = fut.result()  # StopScanException / 意外异常在此冒泡
+                        if r is not None:
+                            _merge(r)
+                except StopScanException:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise
 
     # 写入扫描覆盖数据
     if task_id and coverage:
@@ -269,9 +280,6 @@ def run_categorized_step2(poc_path: str, out_dir: Path,
                     _upsert_tpl(cur, {"id": real_id, "name": name})
                     upsert_template_coverage(cur, task_id, real_id, cov)
 
-    # 合并所有结果到 nuclei_results.txt
-    merged_file = out_dir / "nuclei_results.txt"
-    merged_file.write_text("\n".join(all_lines) + "\n", encoding="utf-8")
     logger.info(
         "分类 Step 2 完成: %d 个模板扫描, %d 个漏洞 → %s（并行度 %d）",
         len(templates), total_hits, merged_file, max(workers, 1),

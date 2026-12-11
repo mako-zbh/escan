@@ -126,7 +126,9 @@ uv run uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 | `HUNTER_API_KEY` | Hunter 官方 API Key（推荐） |
 | `HUNTER_API` | Hunter 官方 API（默认 `https://hunter.qianxin.com/openApi/search`） |
 | `HUNTER_SIZE` | 每模板查询资产数（默认 `100`） |
-| `SEARCH_ENGINE` | 默认引擎 `fofa` |
+| `HUNTER_DELAY` | Hunter 查询全局最小间隔秒数（默认 `3.0`，含随机抖动；官方 API 配额保护，`0` 关闭） |
+| `HUNTER_RETRY_DELAY` | Hunter 429 限流重试基础等待秒数（默认 `10`，指数退避） |
+| `SEARCH_ENGINE` | 默认引擎 `hunter`（主力引擎） |
 
 ### 数据库
 
@@ -137,6 +139,22 @@ uv run uvicorn escan.web.app:app --host 127.0.0.1 --port 5050
 | `DB_NAME` | `escan` | 数据库名 |
 | `DB_USER` | `escan` | 用户名 |
 | `DB_PASSWORD` | （空） | 密码，未配置时 DB 功能跳过 |
+| `DATA_RETENTION_DAYS` | `0`（关闭） | 数据保留天数：>0 时后台治理定期清理该天数前的扫描任务及全部子表（日志/资产/漏洞/备案等，按任务级联删除） |
+
+### 数据备份
+
+迁移为 forward-only（无 down 迁移），回滚手段 = 备份恢复：
+
+```bash
+# 手动备份（保留 14 天，产物在 backups/）
+./scripts/backup_db.sh 14
+
+# 定时备份（crontab -e，每天 03:10）
+10 3 * * * cd /path/to/escan && ./scripts/backup_db.sh 14 >> backups/backup.log 2>&1
+
+# 恢复
+gunzip -c backups/escan-xxx.sql.gz | docker compose exec -T db psql -U escan -d escan
+```
 
 ### 代理池
 

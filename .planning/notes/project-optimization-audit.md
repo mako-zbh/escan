@@ -133,3 +133,86 @@ context: 三个并行调研 agent 的完整发现：性能与规模 / 代码可�
 3. **核心解耦**：orchestrator 拆 steps/resume/reporting/engines + 事件总线 + dao 领域化
 4. **管线并行化**（seed）：有界线程池跨模板并行 Step 1/2/4
 5. **mypy 严格化**：按模块渐进 disallow_untyped_defs
+
+---
+
+## 2026-12-11 复核（重构落地后，含当日 4 次提交）
+
+同日晚些时候逐项核对当前代码（a6595a6 / 85f1f13 / 97af137 / 82880f9），上表 HIGH 项已全部落地，残留与新增见下。
+
+### 已落地（原 HIGH 全清 + 部分 MEDIUM）
+
+| 原编号 | 状态 | 证据 |
+|---|---|---|
+| P-H1 池耗尽误判 | ✅ | connection.py:142-167 区分 PoolError（有界等待）/ OperationalError（熔断）；:238 失效连接回收 |
+| P-H2 SSE 同步 IO | ✅ | sse.py:206 `await asyncio.to_thread(_fetch_history)` |
+| P-H3 管线串行 | ✅ | step1.py:179 / step2.py:245 / step4.py:51,261 / icp/sources.py:333 有界线程池；test_pipeline_parallel.py |
+| P-H4 资产库全表刷新 | ✅ | a6595a6 增量刷新（host 触碰集）+ 增量带参执行崩溃修复（psycopg2 裸 %） |
+| M-H1 orchestrator 巨石 | ✅ | steps/{step1..4}.py + resume/reporting/engines/checkpoint/cache + events 总线 |
+| M-H2 ICP 散乱 | ✅ | pipeline/icp/ 包（sources/miit）；vendored icp_query 隔离 |
+| M-H3 路由裸 SQL | ✅ | routes/*.py 0 处 `.execute(`（收拢进 dao/） |
+| M-M2 FOFA 热重载 | ✅ | fofa.py:516 运行时读取 |
+| P-M5 ILIKE 无索引 | ✅ | pg_trgm：idx_scan_results_matched_url_trgm / idx_poc_templates_name_trgm |
+| 工程质量 Top3 | ✅ | test_orchestrator(462 行) 等测试防线；Dockerfile:84 HEALTHCHECK；mypy 按模块 disallow_untyped_defs |
+| LOW resume 并发绕过 | ✅ | _common.py:41-42 统一 task-runner 注册 _scan_threads+_thread_kinds |
+
+### 残留（复核确认仍悬空）
+
+| 原编号 | 现状 | 备注 |
+|---|---|---|
+| P-M4 日志逐条落库 | ✅（复核修正） | pipeline 路径早已批量写（reporting.py:31-80 有界队列+后台单写线程，复核初版误判）；web/log_handler.py 为零引用死代码，整改时删除 |
+| P-M1 数据保留 | 🔶 | 机制已有：maintenance.py:64 `DATA_RETENTION_DAYS`（prune_old_scan_data 按任务级联清理），**默认 0 关闭，生产未启用** |
+| P-M3 stats 全表 COUNT | ✅ | dao/stats.py 30s TTL 缓存 + severity SQL 收敛单处（get_db_stats / get_severity_distribution 共用） |
+| P-M2 step2 内存累积 | ✅ | steps/step2.py 合并结果流式落盘（O(全部命中) → O(1)），且合并文件改 JSONL（见整改记录） |
+| P-M6 缓存整文件重写 | ✅ | pipeline/cache.py 文件副本仅在 DB 不可用时写入——DB 正常路径不再 O(N) 重写 scanned.json |
+| 备份/恢复 | ✅ | scripts/backup_db.sh（pg_dump gzip + 过期清理）+ README 备份/恢复/cron 文档 |
+
+### 新发现（复核补充）
+
+**N-1（HIGH，修复成本≈0）：setuptools 子包白名单缺 6 个 → wheel 不可用**
+- pyproject.toml `packages` 显式列表只含 7 个顶层包，`escan.database.dao` / `escan.pipeline.steps` / `escan.pipeline.icp` / `escan.web.routes` / `escan.intel` / `escan.intel.sources` 全部缺席。
+- 实测 `uv build`：wheel 内二级子包只有 `escan/pipeline/icp_query/` —— pip 装 wheel 直接 ImportError。
+- 未爆雷仅因 Dockerfile COPY 源码树运行；换部署方式 / 发 wheel 即崩。CI 从不测构建产物。
+- 修法：改 `[tool.setuptools.packages.find] include=["escan*"]`，CI 加 `uv build` + wheel 内 import 冒烟。
+
+**N-2（MEDIUM，规模预案不急动）：漏洞概览查询的规模路径**
+- dao/results.py 列表/计数/导出 = 每请求全量 `scan_results × poc_templates` JOIN + 每行 `regexp_match` 提 host/主域 + 每行 ICP LATERAL（`OR ip/domain/RIGHT()` 三条件，后缀匹配不可索引）。
+- st 生产实测：scan_results=28、icp_results=2、discovered_assets=6591、asset_library=2669 —— 当前完全无感；10万+ 行前无需动。
+- 预案：ICP 关联物化映射表（增量刷新，复用 asset_library 模式）或 root_domain 写入时落列；动之前先留 EXPLAIN 基线。
+
+**N-3（LOW）：依赖瘦身** —— numpy/pillow/ujson/aiohttp 仅 vendored icp_query（ymicp/ipv6_pool）使用，可挪 optional extra；`model_data/*.onnx` 打包但源码无 onnxruntime import（疑似遗留，待确认）。
+
+**N-4（LOW，功能观察）：icp_results 生产仅 2 行** —— step4 备案补全落库覆盖极低，「有备案」价值受限，值得单独排查 step4 失败/跳过率（数据覆盖问题而非性能问题）。
+
+**N-5（信息，无需行动）**：安全核查通过——JWT_SECRET 未配置时启动随机生成（auth.py:7 文档明确）、auth 有测试；FOFA 限速有 _rate_lock（fofa.py:34）并行安全，step1 并行收益受 FOFA 服务端限速约束（防封是故意的）。另：仓库根 `_run_icp_task0871a435.py`、`nuclei-poc.zip`、已删除的 LICENSE 为未跟踪杂物，可顺手清理。
+
+### 更新后建议顺序
+
+1. **N-1 打包修复**（5 分钟）+ CI 构建产物冒烟
+2. **P-M4 日志批量写**（内存队列 + 后台线程 + execute_values，按条数/时间双阈值 flush）
+3. **P-M3 stats 缓存**（30s TTL 或 reltuples 估算）+ 重复 SQL 合并
+4. **P-M1 生产启用 DATA_RETENTION_DAYS**（建议 90 天）+ README 补 env 文档
+5. **N-2 记录 EXPLAIN 基线**，规模触发后再物化
+6. P-M2 / P-M6 / N-3 / 备份方案 择机
+
+---
+
+## 2026-12-11 晚 · 整改执行记录
+
+用户指令「全部开始整改；主力引擎是 hunter 不是 fofa」+ 追加「结果改用 JSON 文件」。全部落地，门禁 ruff/mypy/pytest 381 通过、前端 lint/vitest/build 通过。
+
+| 项 | 状态 | 内容 |
+|---|---|---|
+| N-1 打包 | ✅ | pyproject 改 `packages.find include=["escan*"]`；CI 加 `uv build` + wheel 内 import 冒烟（本机已实测命令可跑） |
+| Hunter 主力化 | ✅（新增） | 默认引擎翻转五处（web API / config SEARCH_ENGINE / cli ×5 / Scan.tsx）；hunter.py 加 `_SESSION` 连接复用 + `_throttle_hunter()` 全局最小间隔（与 fofa 同型，HUNTER_DELAY 运行时读取修复热重载）+ 429 重试延迟热重载 + 重复代码清理 |
+| P-M3 | ✅ | stats 30s TTL 缓存（`reset_stats_cache()` 供测试/手动失效）+ `_SEVERITY_DIST_SQL` 收敛单处 |
+| P-M2 + JSON 结果 | ✅ | step2 合并结果流式写 `nuclei_results.jsonl`（每行 `{"template","template_id","raw"}`，替代 `[模板] 行前缀` 文本格式）；step4 优先读 jsonl、旧目录回退 txt（`--step 4` 恢复历史输出不受影响）；host 提取对两格式统一（行内找 http 前缀子串） |
+| P-M4 | ✅ | 复核修正：批量写早已在 reporting.py 落地；死代码 web/log_handler.py 删除 |
+| P-M6 | ✅ | cache 文件副本仅 no-DB 回退时写；正常路径零文件 IO |
+| 备份 | ✅ | scripts/backup_db.sh + README「数据备份」节（手动/cron/恢复一行命令） |
+| 文档 | ✅ | README：HUNTER_DELAY/HUNTER_RETRY_DELAY/DATA_RETENTION_DAYS 行 + SEARCH_ENGINE 默认 hunter |
+| N-3 | 部分留置 | `model_data/*.onnx` 确认死重（源码无 onnxruntime import）暂不删；重依赖不挪 optional extra（会破坏 `uv sync` 契约，收益不足）——如需镜像瘦身再议 |
+| P-M1 / N-2 | ⏳ 待部署 | st 启用 DATA_RETENTION_DAYS（建议 90）+ 漏洞查询 EXPLAIN 基线 + 备份 cron 安装 |
+
+测试新增：test_stats_cache.py（4 用例）、cache DB 路径跳过文件用例、step4 JSONL 读取用例；test_pipeline_parallel / test_orchestrator 断言迁移到 JSONL。test_security_fixes 的 txt 夹具成为旧格式回退路径的活测试。
+

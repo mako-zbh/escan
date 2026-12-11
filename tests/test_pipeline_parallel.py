@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 from pathlib import Path
@@ -181,9 +182,17 @@ class TestStep2Parallel:
         hits = step2.run_categorized_step2(str(poc), out)
         assert hits == 4
         assert sorted(scanned) == ["tpl-a", "tpl-b"]
-        merged = (out / "nuclei_results.txt").read_text()
-        assert "[tpl-a] vuln-tpl-a-1" in merged
-        assert "[tpl-b] vuln-tpl-b-2" in merged
+        # 合并文件为 JSONL，逐行携带模板归属
+        merged_lines = [
+            json.loads(x) for x in
+            (out / "nuclei_results.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert {o["raw"] for o in merged_lines} == {
+            "vuln-tpl-a-1", "vuln-tpl-a-2", "vuln-tpl-b-1", "vuln-tpl-b-2",
+        }
+        assert {o["template"] for o in merged_lines} == {"tpl-a", "tpl-b"}
+        # 归属正确性：每行的 raw 属于其声明的模板
+        assert all(o["raw"].startswith(f"vuln-{o['template']}-") for o in merged_lines)
         # 临时目标文件全部清理
         assert not list(cat.glob("_*_targets.tmp"))
 
@@ -223,6 +232,44 @@ class TestStep4Parallel:
 
         found = step4.run_categorized_step4(out)
         assert found == 0  # 全部无备案
+        content = (out / "icp_results.txt").read_text()
+        assert "模板: tpl-a" in content
+        assert "模板: tpl-b" in content
+
+    def test_step4_reads_jsonl_merged_results(self, tmp_path, monkeypatch):
+        """新格式 JSONL 合并文件走同一分组提取路径（与 .txt 回退并行验证）。"""
+        out = tmp_path / "out"
+        out.mkdir()
+        rows = [
+            {"template": "tpl-a", "template_id": "tpl-a",
+             "raw": "[http] [high] http://3.3.3.3:80/z"},
+            {"template": "tpl-b", "template_id": "tpl-b",
+             "raw": "[http] [high] http://4.4.4.4:8080/w"},
+        ]
+        (out / "nuclei_results.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+            encoding="utf-8")
+
+        # 打桩与 test_parallel_writes_all_templates 相同：反查无域名、MIIT 无备案
+        monkeypatch.setattr(step4, "reverse_lookup_ip", lambda ip: {"results": []})
+        import escan.pipeline.miit_icp as miit_icp
+
+        monkeypatch.setattr(miit_icp, "query_icp_batch", lambda domains: [])
+        monkeypatch.setattr(miit_icp, "format_output",
+                            lambda results, name: f"模板: {name}\n无备案")
+
+        import contextlib
+
+        from escan.database import connection
+
+        @contextlib.contextmanager
+        def _ctx(autocommit=False):
+            yield None
+
+        monkeypatch.setattr(connection, "get_cursor", _ctx)
+
+        found = step4.run_categorized_step4(out)
+        assert found == 0
         content = (out / "icp_results.txt").read_text()
         assert "模板: tpl-a" in content
         assert "模板: tpl-b" in content
