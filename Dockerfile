@@ -13,9 +13,12 @@
 # ---- Stage 1: 前端构建 ----
 FROM node:20-alpine AS frontend-builder
 
+# 国内构建机可用 build args 换镜像源（compose 已接通 .env 的 NPM_REGISTRY/PIP_INDEX_URL）
+ARG NPM_REGISTRY=https://registry.npmjs.org
+
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+RUN npm ci --registry="${NPM_REGISTRY}"
 COPY frontend/ ./
 RUN npm run build
 
@@ -34,7 +37,8 @@ WORKDIR /app
 
 # Python 依赖（利用 Docker 层缓存：先装依赖再拷代码）
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r requirements.txt
 
 # 应用代码
 COPY escan/ escan/

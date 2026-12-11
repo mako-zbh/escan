@@ -310,6 +310,27 @@ git clone <repo> && cd escan
 
 已有数据迁移到新服务器：旧机 `./scripts/backup_db.sh` → scp 备份文件与 `nuclei-poc/` → 新机部署后 `gunzip -c 备份.sql.gz | docker compose exec -T db psql -U <DB_USER> -d <DB_NAME>`。
 
+#### 国内服务器加速（镜像拉取/构建慢时）
+
+拉取基础镜像慢（Docker Hub 限流）→ 改服务器 `/etc/docker/daemon.json` 后重启 docker：
+
+```json
+{ "registry-mirrors": ["https://docker.1ms.run", "https://docker.m.daocloud.io"] }
+```
+
+```bash
+sudo systemctl restart docker && docker compose pull   # 镜像可用性时常变化，可换其他可用源
+```
+
+构建阶段（npm ci / pip install）慢 → 宿主 `.env` 设（compose 已接通）：
+
+```bash
+NPM_REGISTRY=https://registry.npmmirror.com
+PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+nuclei 二进制与模板下载已内置 ghfast.top 镜像回退，无需配置。
+
 ### 文件结构
 
 ```
