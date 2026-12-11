@@ -5,11 +5,14 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from ...database.connection import get_cursor
+from ...database.dao import count_scan_tasks
+from ...database.dao import (
+    list_scan_tasks as dao_list_tasks,
+)
 from ..models import (
     TaskListResponse,
 )
 from ._common import (
-    _rows_to_dicts,
     _serialize,
 )
 
@@ -25,24 +28,12 @@ def list_tasks(
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
-        cur.execute("""
-            SELECT task_id, task_type, engine, status, current_step,
-                   step1_assets, step2_vulns, step3_hosts, step4_icp,
-                   output_dir, error_message, started_at, completed_at
-            FROM scan_tasks ORDER BY started_at DESC LIMIT %s OFFSET %s
-        """, (limit, offset))
-        columns = ("task_id", "task_type", "engine", "status", "current_step",
-                   "step1_assets", "step2_vulns", "step3_hosts", "step4_icp",
-                   "output_dir", "error_message", "started_at", "completed_at")
-        items = _serialize(_rows_to_dicts(cur, columns))
+        items = _serialize(dao_list_tasks(cur, limit, offset))
 
     # count separately for simplicity
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
-        cur.execute("SELECT COUNT(*) FROM scan_tasks")
-        total = cur.fetchone()[0]
+        total = count_scan_tasks(cur)
 
     return {"items": items, "total": total}
-
-

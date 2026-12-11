@@ -7,6 +7,21 @@ import threading
 from fastapi import HTTPException
 
 from ... import config  # 运行时配置（并发上限等热生效读取）
+from ...database.dao import (  # 漏洞查询 SQL 已收拢进 dao（D-09）；此处仅为旧导入路径兼容 re-export
+    _VULN_HOST_EXPR as _VULN_HOST_EXPR,
+)
+from ...database.dao import (
+    _VULN_ICP_EXISTS_SQL as _VULN_ICP_EXISTS_SQL,
+)
+from ...database.dao import (
+    _VULN_ICP_LATERAL as _VULN_ICP_LATERAL,
+)
+from ...database.dao import (
+    _VULN_ICP_NOT_EXISTS_SQL as _VULN_ICP_NOT_EXISTS_SQL,
+)
+from ...database.dao import (
+    _build_vuln_where as _build_vuln_where,
+)
 from ...logging_config import get_logger
 
 logger = get_logger("web.routes")
@@ -58,10 +73,6 @@ _LOGIN_WINDOW_SECONDS = 300.0
 
 # --- 辅助函数 ---
 
-def _rows_to_dicts(rows, columns):
-    return [dict(zip(columns, row)) for row in rows]
-
-
 def _serialize(obj):
     if isinstance(obj, dict):
         return {k: _serialize(v) for k, v in obj.items()}
@@ -72,81 +83,12 @@ def _serialize(obj):
     return obj
 
 
-# 从 matched_url 提取 host 的 SQL 表达式（list_vulnerabilities / export 共用）
-_VULN_HOST_EXPR = "(regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]"
-
-# ICP 关联的 LATERAL 子查询（两处 SELECT 完全相同，避免复制粘贴漂移）
-# 别名统一：外层 hr/ir2，子查询里 hr_sub/ir_sub，互不冲突
-_VULN_ICP_EXISTS_SQL = f"""EXISTS (
-    SELECT 1 FROM host_results hr_sub
-    JOIN icp_results ir_sub ON ir_sub.task_id = hr_sub.task_id
-        AND (ir_sub.ip_address = hr_sub.host OR ir_sub.domain = hr_sub.host)
-    WHERE hr_sub.template_id = sr.template_id
-      AND hr_sub.task_id = sr.task_id
-      AND hr_sub.host = {_VULN_HOST_EXPR}
-      AND (ir_sub.icp_number IS NOT NULL OR ir_sub.icp_api IS NOT NULL)
-)"""
-
-_VULN_ICP_NOT_EXISTS_SQL = _VULN_ICP_EXISTS_SQL.replace("EXISTS (", "NOT EXISTS (", 1)
-
-# 主查询的 ICP 关联 LATERAL 子查询（list/export 的 SELECT 列表共用）
-_VULN_ICP_LATERAL = """LEFT JOIN LATERAL (
-    SELECT ir2.domain AS icp_domain,
-           ir2.icp_number,
-           ir2.icp_api ->> 'company_name' AS icp_company
-    FROM host_results hr
-    JOIN icp_results ir2
-        ON ir2.task_id = hr.task_id
-        AND (ir2.ip_address = hr.host OR ir2.domain = hr.host)
-    WHERE hr.template_id = sr.template_id
-      AND hr.task_id = sr.task_id
-      AND hr.host = (regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]
-      AND (ir2.icp_number IS NOT NULL OR ir2.icp_api IS NOT NULL)
-    LIMIT 1
-) ir ON true"""
-
-
-def _build_vuln_where(severity: str, search: str, has_icp: str) -> tuple[str, list]:
-    """构建漏洞列表的 WHERE 子句及参数（list_vulnerabilities / export 共用）。
-
-    消除原先两处复制粘贴、别名不一致（hr3/hr2）的 WHERE 构造逻辑。
-
-    Returns:
-        (where_clause, params): where_clause 形如 "WHERE ... AND ..." 或空串
-    """
-    where: list[str] = []
-    params: list = []
-
-    if severity:
-        where.append("sr.severity = %s")
-        params.append(severity)
-
-    if search:
-        where.append("(pt.name ILIKE %s OR sr.matched_url ILIKE %s)")
-        params.extend([f"%{search}%", f"%{search}%"])
-
-    if has_icp == "1":
-        where.append(_VULN_ICP_EXISTS_SQL)
-    elif has_icp == "0":
-        where.append(_VULN_ICP_NOT_EXISTS_SQL)
-
-    where_clause = "WHERE " + " AND ".join(where) if where else ""
-    return where_clause, params
-
-
 def _sync_output_dir_from_checkpoint(cur, task_id: str):
     """从断点快照回写 output_dir。"""
     from pathlib import Path as _P
-    cur.execute(
-        "SELECT state->>'output_dir' FROM checkpoint_snapshots WHERE task_id = %s",
-        (task_id,),
-    )
-    row = cur.fetchone()
-    if row and row[0] and _P(row[0]).is_dir():
-        cur.execute(
-            "UPDATE scan_tasks SET output_dir = %s WHERE task_id = %s",
-            (row[0], task_id),
-        )
 
+    from ...database.dao import get_checkpoint_output_dir, update_scan_task_output_dir
 
-
+    output_dir = get_checkpoint_output_dir(cur, task_id)
+    if output_dir and _P(output_dir).is_dir():
+        update_scan_task_output_dir(cur, output_dir, task_id)

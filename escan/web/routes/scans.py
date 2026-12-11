@@ -14,7 +14,13 @@ from ...database.dao import (
     create_scan_task,
     get_scan_logs,
     get_scan_logs_since,
+    get_scan_task_detail,
+    get_scan_task_resume_info,
+    get_scan_task_status,
     insert_scan_log,
+    mark_scan_task_running,
+    mark_scan_task_stopped,
+    update_scan_task_output_dir,
 )
 from ...database.dao import (
     delete_scan_logs as dao_delete_logs,
@@ -117,10 +123,7 @@ def _run_scan_bg(task_id: str, scan_type: str, poc: str, engine: str,
         with _get_cursor() as cur:
             if cur is not None:
                 if real_output_dir:
-                    cur.execute(
-                        "UPDATE scan_tasks SET output_dir = %s WHERE task_id = %s",
-                        (real_output_dir, task_id),
-                    )
+                    update_scan_task_output_dir(cur, real_output_dir, task_id)
                 dao_complete(cur, task_id, "completed", {
                     "step1": results.get("step1", 0),
                     "step2": results.get("step2", 0),
@@ -217,19 +220,10 @@ def scan_status(task_id: str):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
-        cur.execute("""
-            SELECT task_id, task_type, engine, status, current_step,
-                   step1_assets, step2_vulns, step3_hosts, step4_icp,
-                   output_dir, error_message, started_at, completed_at
-            FROM scan_tasks WHERE task_id = %s
-        """, (task_id,))
-        columns = ("task_id", "task_type", "engine", "status", "current_step",
-                   "step1_assets", "step2_vulns", "step3_hosts", "step4_icp",
-                   "output_dir", "error_message", "started_at", "completed_at")
-        row = cur.fetchone()
-        if not row:
+        row = get_scan_task_detail(cur, task_id)
+        if row is None:
             raise HTTPException(status_code=404, detail="task not found")
-        return _serialize(dict(zip(columns, row)))
+        return _serialize(row)
 
 
 @router.get("/scans/{task_id}/logs", tags=["Scans"])
@@ -308,25 +302,17 @@ def stop_scan(task_id: str):
 
     with get_cursor() as cur:
         if cur is not None:
-            cur.execute(
-                "SELECT status FROM scan_tasks WHERE task_id = %s",
-                (task_id,),
-            )
-            row = cur.fetchone()
-            if not row:
+            current_status = get_scan_task_status(cur, task_id)
+            if current_status is None:
                 raise HTTPException(status_code=404, detail="task not found")
 
-            current_status = row[0]
             if current_status not in ("running", "started"):
                 raise HTTPException(status_code=400, detail=f"任务状态为 {current_status}，无法停止")
 
             if stop_event is None:
                 insert_scan_log(cur, task_id, None, "WARNING",
                                 "强制停止：服务可能重启导致线程丢失")
-            cur.execute(
-                "UPDATE scan_tasks SET status = 'stopped', completed_at = NOW() WHERE task_id = %s",
-                (task_id,),
-            )
+            mark_scan_task_stopped(cur, task_id)
 
     logger.info("停止扫描: %s (stop_event=%s)", task_id, stop_event is not None)
     return {"task_id": task_id, "status": "stopped"}
@@ -347,12 +333,8 @@ def resume_scan(task_id: str):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
-        cur.execute(
-            "SELECT task_type, engine, status, output_dir FROM scan_tasks WHERE task_id = %s",
-            (task_id,),
-        )
-        row = cur.fetchone()
-        if not row:
+        row = get_scan_task_resume_info(cur, task_id)
+        if row is None:
             raise HTTPException(status_code=404, detail="task not found")
 
         scan_type, engine, status, output_dir = row
@@ -365,10 +347,7 @@ def resume_scan(task_id: str):
             # 续跑同样占用 intel 并发名额；先检查再置 running，
             # 避免 429 拒绝后任务状态已被误置为 running
             _check_concurrency("intel")
-            cur.execute(
-                "UPDATE scan_tasks SET status = 'running', error_message = NULL, completed_at = NULL WHERE task_id = %s",
-                (task_id,),
-            )
+            mark_scan_task_running(cur, task_id)
             from .icp import _start_icp_enrich_thread  # 跨域引用（惰性导入防环）
             _start_icp_enrich_thread(task_id, True, True, "", "", None, resume=True)
             logger.info("继续 ICP 补全: %s", task_id)
@@ -380,10 +359,7 @@ def resume_scan(task_id: str):
         # 续跑与新启动同样占用 scan 并发名额；先检查再置 running，
         # 避免 429 拒绝后任务状态已被误置为 running
         _check_concurrency("scan")
-        cur.execute(
-            "UPDATE scan_tasks SET status = 'running', error_message = NULL, completed_at = NULL WHERE task_id = %s",
-            (task_id,),
-        )
+        mark_scan_task_running(cur, task_id)
 
     resume_dir = Path(output_dir)
 

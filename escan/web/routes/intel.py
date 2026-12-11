@@ -10,8 +10,10 @@ from pydantic import BaseModel
 from ...database.connection import get_cursor
 from ...database.dao import (
     complete_scan_task,
+    count_intel_entries_by_status,
     create_scan_task,
     get_scan_logs,
+    get_scan_task_state,
     insert_scan_log,
 )
 from ._common import (
@@ -99,9 +101,7 @@ def intel_stats():
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
-        cur.execute(
-            "SELECT status, COUNT(*) FROM intel_entries GROUP BY status")
-        counts = dict(cur.fetchall())
+        counts = count_intel_entries_by_status(cur)
     return {"counts": counts, "total": sum(counts.values())}
 
 
@@ -145,15 +145,12 @@ def intel_sync_status(task_id: str):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
-        cur.execute(
-            "SELECT status, error_message FROM scan_tasks WHERE task_id = %s",
-            (task_id,))
-        row = cur.fetchone()
-        if not row:
+        state = get_scan_task_state(cur, task_id)
+        if state is None:
             raise HTTPException(status_code=404, detail="task not found")
         logs = get_scan_logs(cur, task_id, limit=30, offset=0)
-    return {"task_id": task_id, "status": row[0],
-            "error": row[1], "logs": logs}
+    return {"task_id": task_id, "status": state[0],
+            "error": state[1], "logs": logs}
 
 
 @router.post("/intel/entries/{entry_id}/review", tags=["Intel"])

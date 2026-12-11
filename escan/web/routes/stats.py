@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from ...database.connection import get_cursor
 from ...database.dao import (
     get_db_stats,
+    get_severity_distribution,
 )
 from ..models import (
     StatsResponse,
@@ -32,10 +33,4 @@ def severity():
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
-        cur.execute("""
-            SELECT severity, COUNT(*) FROM scan_results
-            WHERE severity IS NOT NULL GROUP BY severity ORDER BY COUNT(*) DESC
-        """)
-        return dict(cur.fetchall())
-
-
+        return get_severity_distribution(cur)

@@ -1,0 +1,406 @@
+"""资产库（asset_library）数据访问。"""
+
+from .common import _ASSET_LIB_COLUMNS, _row_to_asset
+
+
+def refresh_asset_library(cursor) -> int:
+    """全量刷新资产库（服务级资产 host+port+scheme 聚合）。
+
+    聚合来源：discovered_assets（URL/标题/指纹/类别/引擎/计数/时间），
+    icp_results（备案号/主体/省份/性质，按 IP 或域名关联），
+    host_results×scan_results（主机漏洞数与最高危等级）。
+
+    返回资产库行数。
+    """
+    if cursor is None:
+        return 0
+
+    # 1) 资产主聚合
+    cursor.execute("""
+        WITH asset_agg AS (
+            SELECT lower(da.host) AS host, da.port, lower(da.scheme) AS scheme,
+                   MAX(da.title) FILTER (WHERE da.title IS NOT NULL AND da.title <> '') AS title,
+                   ARRAY_AGG(DISTINCT pt.tags ORDER BY pt.tags)
+                       FILTER (WHERE pt.tags IS NOT NULL AND pt.tags <> '') AS fingerprints,
+                   COUNT(DISTINCT da.template_id) AS template_count,
+                   COUNT(DISTINCT da.url) AS url_count,
+                   COUNT(DISTINCT da.task_id) AS task_count,
+                   ARRAY_AGG(DISTINCT da.engine ORDER BY da.engine) AS engines,
+                   MIN(da.discovered_at) AS first_seen_at,
+                   MAX(da.discovered_at) AS last_seen_at
+            FROM discovered_assets da
+            LEFT JOIN poc_templates pt ON pt.template_id = da.template_id
+            WHERE da.host IS NOT NULL
+            GROUP BY 1, 2, 3
+        ),
+        cat_agg AS (
+            SELECT host, port, scheme, category FROM (
+                SELECT lower(da.host) AS host, da.port, lower(da.scheme) AS scheme,
+                       pt.category,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY lower(da.host), da.port, lower(da.scheme)
+                           ORDER BY COUNT(*) DESC
+                       ) AS rn
+                FROM discovered_assets da
+                JOIN poc_templates pt ON pt.template_id = da.template_id
+                WHERE pt.category IS NOT NULL
+                GROUP BY 1, 2, 3, 4
+            ) t WHERE rn = 1
+        ),
+        icp_agg AS (
+            SELECT lower(x.host) AS host,
+                   x.icp_number,
+                   x.icp_api ->> 'company_name' AS icp_company,
+                   x.icp_province,
+                   COALESCE(x.icp_api ->> 'nature_name', x.icp_api ->> 'company_type') AS icp_nature,
+                   x.queried_at
+            FROM (
+                SELECT ip_address AS host, icp_number, icp_api, icp_province, queried_at
+                FROM icp_results WHERE ip_address IS NOT NULL
+                UNION ALL
+                SELECT domain AS host, icp_number, icp_api, icp_province, queried_at
+                FROM icp_results WHERE domain IS NOT NULL
+            ) x
+            WHERE (x.icp_number IS NOT NULL OR x.icp_api IS NOT NULL)
+        ),
+        icp_dedup AS (
+            SELECT DISTINCT ON (host) host, icp_number, icp_company, icp_province,
+                   icp_nature, queried_at
+            FROM icp_agg
+            WHERE icp_number IS NOT NULL OR icp_company IS NOT NULL
+            -- 优先有备案号的行，其次有主体名的（MIIT 信息更全），同质量下取最新
+            ORDER BY host, (icp_number IS NULL) ASC,
+                     (icp_company IS NULL OR icp_company = '') ASC, queried_at DESC
+        ),
+        vuln_agg AS (
+            SELECT lower(hr.host) AS host, COUNT(*) AS vuln_count, MAX(sr.severity) AS severity_max
+            FROM host_results hr
+            JOIN scan_results sr
+              ON sr.task_id = hr.task_id AND sr.template_id = hr.template_id
+             AND lower((regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]) = lower(hr.host)
+            GROUP BY 1
+        )
+        INSERT INTO asset_library
+            (host, port, scheme, title, fingerprints, category, engines,
+             icp_number, icp_company, icp_province, icp_nature,
+             template_count, url_count, task_count, vuln_count, severity_max,
+             first_seen_at, last_seen_at)
+        SELECT a.host, a.port, a.scheme, a.title,
+               COALESCE(a.fingerprints, '{}'), c.category, COALESCE(a.engines, '{}'),
+               i.icp_number, i.icp_company, i.icp_province, i.icp_nature,
+               a.template_count, a.url_count, a.task_count,
+               COALESCE(v.vuln_count, 0), v.severity_max,
+               a.first_seen_at, a.last_seen_at
+        FROM asset_agg a
+        LEFT JOIN cat_agg c
+               ON c.host = a.host AND c.port = a.port AND c.scheme = a.scheme
+        LEFT JOIN LATERAL (
+            SELECT i.* FROM icp_dedup i
+            WHERE i.host = a.host OR a.host LIKE '%.' || i.host
+            -- 优先有备案号的行，其次有主体名，再取更具体（更长）域名，最后最新
+            ORDER BY (i.icp_number IS NULL) ASC,
+                     (i.icp_company IS NULL OR i.icp_company = '') ASC,
+                     length(i.host) DESC,
+                     i.queried_at DESC
+            LIMIT 1
+        ) i ON true
+        LEFT JOIN vuln_agg v ON v.host = a.host
+        ON CONFLICT (host, port, scheme) DO UPDATE SET
+            title = EXCLUDED.title,
+            fingerprints = EXCLUDED.fingerprints,
+            category = EXCLUDED.category,
+            engines = EXCLUDED.engines,
+            icp_number = EXCLUDED.icp_number,
+            icp_company = EXCLUDED.icp_company,
+            icp_province = EXCLUDED.icp_province,
+            icp_nature = EXCLUDED.icp_nature,
+            template_count = EXCLUDED.template_count,
+            url_count = EXCLUDED.url_count,
+            task_count = EXCLUDED.task_count,
+            vuln_count = EXCLUDED.vuln_count,
+            severity_max = EXCLUDED.severity_max,
+            first_seen_at = EXCLUDED.first_seen_at,
+            last_seen_at = EXCLUDED.last_seen_at,
+            -- 查询完成标记不在聚合里产生，刷新时保留既有值（不冲掉已查记录）
+            icp_checked_at = asset_library.icp_checked_at
+    """)
+
+    # 2) 清理已不存在于 discovered_assets 的过期资产行
+    cursor.execute("""
+        DELETE FROM asset_library al
+        WHERE NOT EXISTS (
+            SELECT 1 FROM discovered_assets da
+            WHERE lower(da.host) = al.host AND da.port = al.port
+              AND lower(da.scheme) = al.scheme
+        )
+    """)
+
+    cursor.execute("SELECT COUNT(*) FROM asset_library")
+    return cursor.fetchone()[0]
+
+
+def list_asset_library(cursor, limit: int = 50, offset: int = 0,
+                       category: str = "", icp_province: str = "",
+                       has_icp: str = "", engine: str = "",
+                       vuln_only: bool = False, q: str = "") -> tuple[list[dict], int]:
+    """资产库列表（筛选 + 搜索 + 分页），返回 (items, total)。"""
+    if cursor is None:
+        return [], 0
+
+    where: list[str] = []
+    params: list = []
+    if category:
+        where.append("category = %s")
+        params.append(category)
+    if icp_province:
+        where.append("icp_province = %s")
+        params.append(icp_province)
+    if has_icp == "1":
+        where.append("icp_number IS NOT NULL")
+    elif has_icp == "0":
+        where.append("icp_number IS NULL")
+    elif has_icp == "checked":
+        # 已查过备案但无备案号（区别于从未查询）
+        where.append("icp_checked_at IS NOT NULL AND icp_number IS NULL")
+    if engine:
+        where.append("%s = ANY(engines)")
+        params.append(engine)
+    if vuln_only:
+        where.append("vuln_count > 0")
+    if q:
+        like = f"%{q}%"
+        where.append(
+            "(host ILIKE %s OR title ILIKE %s OR icp_company ILIKE %s "
+            "OR icp_number ILIKE %s OR %s = ANY(fingerprints))"
+        )
+        params.extend([like, like, like, like, q])
+
+    where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+    cols = ", ".join(_ASSET_LIB_COLUMNS)
+
+    cursor.execute(
+        f"SELECT COUNT(*) FROM asset_library {where_clause}", params,
+    )
+    total = cursor.fetchone()[0]
+
+    cursor.execute(
+        f"SELECT {cols} FROM asset_library {where_clause} "
+        "ORDER BY last_seen_at DESC NULLS LAST, host "
+        "LIMIT %s OFFSET %s",
+        params + [limit, offset],
+    )
+    return [_row_to_asset(r) for r in cursor.fetchall()], total
+
+
+def get_asset_library_stats(cursor) -> dict:
+    """资产库聚类统计（总量 + 各分类维度分布）。"""
+    if cursor is None:
+        return {}
+    stats: dict = {}
+
+    cursor.execute("""
+        SELECT COUNT(*),
+               COUNT(*) FILTER (WHERE icp_number IS NOT NULL),
+               COUNT(*) FILTER (WHERE vuln_count > 0),
+               COUNT(DISTINCT category) FILTER (WHERE category IS NOT NULL),
+               COUNT(DISTINCT icp_province) FILTER (WHERE icp_province IS NOT NULL),
+               COUNT(*) FILTER (WHERE icp_checked_at IS NOT NULL AND icp_number IS NULL)
+        FROM asset_library
+    """)
+    total, with_icp, with_vuln, cat_count, prov_count, checked_no_icp = cursor.fetchone()
+    stats.update({
+        "total": total, "with_icp": with_icp, "with_vuln": with_vuln,
+        "category_count": cat_count, "province_count": prov_count,
+        "checked_no_icp": checked_no_icp,
+    })
+
+    cursor.execute("""
+        SELECT category, COUNT(*) AS cnt,
+               COUNT(*) FILTER (WHERE icp_number IS NOT NULL) AS with_icp
+        FROM asset_library WHERE category IS NOT NULL
+        GROUP BY category ORDER BY cnt DESC
+    """)
+    stats["by_category"] = [dict(zip(("category", "count", "with_icp"), r)) for r in cursor.fetchall()]
+
+    cursor.execute("""
+        SELECT icp_province, COUNT(*) AS cnt
+        FROM asset_library WHERE icp_province IS NOT NULL
+        GROUP BY icp_province ORDER BY cnt DESC LIMIT 15
+    """)
+    stats["top_provinces"] = [dict(zip(("province", "count"), r)) for r in cursor.fetchall()]
+
+    cursor.execute("""
+        SELECT f, COUNT(*) AS cnt FROM asset_library, unnest(fingerprints) AS f
+        WHERE f IS NOT NULL AND f <> ''
+        GROUP BY f ORDER BY cnt DESC LIMIT 15
+    """)
+    stats["top_fingerprints"] = [dict(zip(("fingerprint", "count"), r)) for r in cursor.fetchall()]
+
+    cursor.execute("""
+        SELECT icp_company, COUNT(*) AS cnt
+        FROM asset_library WHERE icp_company IS NOT NULL AND icp_company <> ''
+        GROUP BY icp_company ORDER BY cnt DESC LIMIT 10
+    """)
+    stats["top_companies"] = [dict(zip(("company", "count"), r)) for r in cursor.fetchall()]
+
+    cursor.execute("""
+        SELECT severity_max, COUNT(*) AS cnt
+        FROM asset_library WHERE severity_max IS NOT NULL
+        GROUP BY severity_max ORDER BY cnt DESC
+    """)
+    stats["severity_dist"] = dict(cursor.fetchall())
+
+    cursor.execute("""
+        SELECT e, COUNT(*) AS cnt FROM asset_library, unnest(engines) AS e
+        GROUP BY e ORDER BY cnt DESC
+    """)
+    stats["engine_dist"] = dict(cursor.fetchall())
+
+    return stats
+
+
+def list_asset_host_ports(cursor, host: str) -> list[dict]:
+    """同主机的全部端口资产行（端口概览展开用）。"""
+    if cursor is None:
+        return []
+    cols = ", ".join(_ASSET_LIB_COLUMNS)
+    cursor.execute(
+        f"SELECT {cols} FROM asset_library WHERE host = %s ORDER BY port",
+        (host.strip().lower(),),
+    )
+    return [_row_to_asset(r) for r in cursor.fetchall()]
+
+
+def get_asset_library_detail(cursor, host: str, port: int, scheme: str) -> dict | None:
+    """资产详情画像：基础行 + URL 明细 + 指纹/类别 + ICP + 漏洞命中 + 任务时间线。"""
+    if cursor is None:
+        return None
+    host = host.strip().lower()
+    cols = ", ".join(_ASSET_LIB_COLUMNS)
+    cursor.execute(
+        f"SELECT {cols} FROM asset_library "
+        "WHERE host = %s AND port = %s AND scheme = %s",
+        (host, port, scheme),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return None
+    detail = _row_to_asset(row)
+
+    # URL 明细（去重）
+    cursor.execute("""
+        SELECT DISTINCT ON (url) url, title, template_id, engine, discovered_at
+        FROM discovered_assets
+        WHERE lower(host) = %s AND port = %s AND lower(scheme) = %s
+        ORDER BY url, discovered_at DESC
+        LIMIT 200
+    """, (host, port, scheme))
+    detail["urls"] = [dict(zip(("url", "title", "template_id", "engine", "discovered_at"), r))
+                      for r in cursor.fetchall()]
+
+    # 指纹与类别
+    cursor.execute("""
+        SELECT DISTINCT pt.tags, pt.category, COUNT(*) AS cnt
+        FROM discovered_assets da JOIN poc_templates pt ON pt.template_id = da.template_id
+        WHERE lower(da.host) = %s AND da.port = %s AND lower(da.scheme) = %s
+          AND pt.tags IS NOT NULL AND pt.tags <> ''
+        GROUP BY pt.tags, pt.category ORDER BY cnt DESC
+    """, (host, port, scheme))
+    detail["fingerprint_rows"] = [dict(zip(("fingerprint", "category", "count"), r))
+                                  for r in cursor.fetchall()]
+
+    # ICP 明细（IP 或域名关联）
+    cursor.execute("""
+        SELECT ip_address, domain, icp_number, source, icp_province,
+               icp_api ->> 'company_name' AS company,
+               COALESCE(icp_api ->> 'nature_name', icp_api ->> 'company_type') AS nature
+        FROM icp_results
+        WHERE lower(ip_address) = %s OR lower(domain) = %s
+           OR %s LIKE '%%.' || lower(domain)
+        ORDER BY queried_at DESC LIMIT 20
+    """, (host, host, host))
+    detail["icp_rows"] = [dict(zip(
+        ("ip", "domain", "icp_number", "source", "province", "company", "nature"), r
+    )) for r in cursor.fetchall()]
+
+    # 漏洞命中（主机级）
+    cursor.execute("""
+        SELECT sr.matched_url, sr.severity, pt.name, sr.scanned_at
+        FROM host_results hr
+        JOIN scan_results sr
+          ON sr.task_id = hr.task_id AND sr.template_id = hr.template_id
+         AND lower((regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]) = lower(hr.host)
+        JOIN poc_templates pt ON pt.template_id = sr.template_id
+        WHERE lower(hr.host) = %s
+        ORDER BY sr.scanned_at DESC LIMIT 50
+    """, (host,))
+    detail["vulns"] = [dict(zip(("url", "severity", "template_name", "scanned_at"), r))
+                       for r in cursor.fetchall()]
+
+    # 任务时间线
+    cursor.execute("""
+        SELECT st.task_id, st.task_type, st.status, st.started_at, st.completed_at
+        FROM scan_tasks st
+        JOIN discovered_assets da ON da.task_id = st.task_id
+        WHERE lower(da.host) = %s AND da.port = %s AND lower(da.scheme) = %s
+        GROUP BY st.task_id, st.task_type, st.status, st.started_at, st.completed_at
+        ORDER BY st.started_at DESC LIMIT 20
+    """, (host, port, scheme))
+    detail["tasks"] = [dict(zip(
+        ("task_id", "task_type", "status", "started_at", "completed_at"), r
+    )) for r in cursor.fetchall()]
+
+    return detail
+
+
+def mark_assets_icp_checked(cursor, hosts: list[str]) -> int:
+    """标记一批主机「ICP 已查询过」（无论是否查到备案号）。
+
+    供 ICP 补全在主机查询完成后调用；下次补全（only_missing）据此过滤。
+    """
+    if cursor is None or not hosts:
+        return 0
+    cursor.execute(
+        "UPDATE asset_library SET icp_checked_at = NOW() WHERE host = ANY(%s)",
+        (list(hosts),),
+    )
+    return cursor.rowcount
+
+
+def list_asset_library_hosts(cursor, only_missing: bool = True,
+                             vuln_only: bool = False, category: str = "",
+                             province: str = "", limit: int | None = None,
+                             exclude_hosts: set[str] | None = None) -> list[str]:
+    """资产库待查 ICP 的唯一主机列表（host 级去重，避免同 IP 多端口重复查询）。
+
+    vuln_only=True 时仅取有漏洞命中的主机（默认补全范围：有漏洞且无备案）。
+    """
+    if cursor is None:
+        return []
+    where: list[str] = []
+    params: list = []
+    where.append("host <> '0.0.0.0'")  # 无效解析产物，跳过
+    if only_missing:
+        # 无备案且未查过（查过但无备案的主机带 icp_checked_at 标记，不再反复查询）
+        where.append("icp_number IS NULL AND icp_checked_at IS NULL")
+    if vuln_only:
+        where.append("vuln_count > 0")
+    if category:
+        where.append("category = %s")
+        params.append(category)
+    if province:
+        where.append("icp_province = %s")
+        params.append(province)
+    if exclude_hosts:
+        where.append("host != ALL(%s)")
+        params.append(sorted(exclude_hosts))
+    where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+    sql = (
+        f"SELECT DISTINCT host FROM asset_library {where_clause} "
+        "ORDER BY host"
+    )
+    if limit:
+        sql += " LIMIT %s"
+        params.append(limit)
+    cursor.execute(sql, params)
+    return [r[0] for r in cursor.fetchall()]
