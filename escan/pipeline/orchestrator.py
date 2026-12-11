@@ -333,6 +333,20 @@ def run_categorized(
         except Exception:
             logger.debug("漏洞入库核验跳过（无 DB）", exc_info=True)
 
+        # 资产库增量刷新：只重算本任务触碰的 host（成本∝任务规模，消除快照陈旧）
+        # 全量重建仍由 ASSET_LIB_REFRESH_ON_SCAN 门控 + 每小时 maintenance 兜底
+        try:
+            from ..database.dao import list_task_hosts, refresh_asset_library
+            with get_cursor() as cur:
+                if cur is not None:
+                    touched = list_task_hosts(cur, task_id)
+                    if touched:
+                        n_rows = refresh_asset_library(cur, hosts=touched)
+                        logger.info("资产库增量刷新: task=%s 触碰 %d host（库总 %d 行）",
+                                    task_id, len(touched), n_rows)
+        except Exception:
+            logger.warning("资产库增量刷新失败（不阻断收尾）", exc_info=True)
+
     _refresh_asset_library_if_enabled()
 
     logger.info("分类扫描完成: %s", results)

@@ -68,6 +68,16 @@ def insert_scan_results(cursor: Any, task_id: str, template_id: str,
     return cursor.rowcount
 
 
+def list_task_hosts(cursor: Any, task_id: str) -> list[str]:
+    """某任务全部去重 host（资产库增量刷新的触碰集）。"""
+    if cursor is None:
+        return []
+    cursor.execute(
+        "SELECT DISTINCT host FROM host_results WHERE task_id = %s", (task_id,)
+    )
+    return [row[0] for row in cursor.fetchall()]
+
+
 def count_scan_results(cursor: Any, task_id: str) -> int:
     """某任务的漏洞结果行数（完成后入库核验用）。"""
     if cursor is None:

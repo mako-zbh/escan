@@ -232,7 +232,7 @@ class TestSettingsExposure:
     def test_new_perf_keys_in_settings_fields(self):
         by_key = {f["key"]: f for f in SETTINGS_FIELDS}
         assert by_key["ASSET_LIB_REFRESH_ON_SCAN"]["type"] == "switch"
-        assert by_key["ASSET_LIB_REFRESH_ON_SCAN"]["default"] == "1"  # P-H4 权衡更新：实时性优先（见 827bc18）
+        assert by_key["ASSET_LIB_REFRESH_ON_SCAN"]["default"] == "0"  # 实时性由增量刷新接管（见 a后续增量提交），全量重建退为可选
         assert by_key["DATA_RETENTION_DAYS"]["type"] == "number"
         assert by_key["DATA_RETENTION_DAYS"]["default"] == "0"
         assert by_key["EXPORT_MAX_ROWS"]["type"] == "number"

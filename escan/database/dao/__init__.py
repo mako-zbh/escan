@@ -56,6 +56,7 @@ from .results import export_vulnerabilities as export_vulnerabilities
 from .results import get_scan_results_by_task as get_scan_results_by_task
 from .results import insert_host_results as insert_host_results
 from .results import insert_scan_results as insert_scan_results
+from .results import list_task_hosts as list_task_hosts
 from .results import list_vulnerabilities as list_vulnerabilities
 from .stats import get_db_stats as get_db_stats
 from .stats import get_severity_distribution as get_severity_distribution

@@ -5,20 +5,33 @@ from typing import Any
 from .common import _ASSET_LIB_COLUMNS, _row_to_asset
 
 
-def refresh_asset_library(cursor: Any) -> int:
-    """全量刷新资产库（服务级资产 host+port+scheme 聚合）。
+def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
+    """刷新资产库（服务级资产 host+port+scheme 聚合）。
 
     聚合来源：discovered_assets（URL/标题/指纹/类别/引擎/计数/时间），
     icp_results（备案号/主体/省份/性质，按 IP 或域名关联），
     host_results×scan_results（主机漏洞数与最高危等级）。
 
-    返回资产库行数。
+    hosts=None 时全量重建（小时级兜底/手动）；传入主机列表时**增量刷新**：
+    仅重算这些 host 的行（扫描/补全完成后调用，成本与任务规模成正比，
+    消除快照陈旧窗口）。主机统一按 lower 归一匹配。
+
+    返回资产库行数（全量）或刷新后总数（增量）。
     """
     if cursor is None:
         return 0
 
-    # 1) 资产主聚合
-    cursor.execute("""
+    host_params: list[str] | None = None
+    if hosts:
+        host_params = sorted({h.strip().lower() for h in hosts if h and h.strip()})
+        if not host_params:
+            host_params = None
+
+    # 1) 资产主聚合（__HF_*__ token：增量模式注入主机过滤，全量替换为空。
+    #    不用 f-string —— SQL 里的 '{}' 数组字面量会被当作插值）
+    hf_da = "AND lower(da.host) = ANY(%(hosts)s)" if host_params else ""
+    hf_hr = "AND lower(hr.host) = ANY(%(hosts)s)" if host_params else ""
+    sql = """
         WITH asset_agg AS (
             SELECT lower(da.host) AS host, da.port, lower(da.scheme) AS scheme,
                    MAX(da.title) FILTER (WHERE da.title IS NOT NULL AND da.title <> '') AS title,
@@ -33,6 +46,7 @@ def refresh_asset_library(cursor: Any) -> int:
             FROM discovered_assets da
             LEFT JOIN poc_templates pt ON pt.template_id = da.template_id
             WHERE da.host IS NOT NULL
+              __HF_DA__
             GROUP BY 1, 2, 3
         ),
         cat_agg AS (
@@ -46,6 +60,7 @@ def refresh_asset_library(cursor: Any) -> int:
                 FROM discovered_assets da
                 JOIN poc_templates pt ON pt.template_id = da.template_id
                 WHERE pt.category IS NOT NULL
+                  __HF_DA__
                 GROUP BY 1, 2, 3, 4
             ) t WHERE rn = 1
         ),
@@ -80,6 +95,7 @@ def refresh_asset_library(cursor: Any) -> int:
             JOIN scan_results sr
               ON sr.task_id = hr.task_id AND sr.template_id = hr.template_id
              AND lower((regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]) = lower(hr.host)
+            __HF_HR__
             GROUP BY 1
         )
         INSERT INTO asset_library
@@ -125,7 +141,12 @@ def refresh_asset_library(cursor: Any) -> int:
             last_seen_at = EXCLUDED.last_seen_at,
             -- 查询完成标记不在聚合里产生，刷新时保留既有值（不冲掉已查记录）
             icp_checked_at = asset_library.icp_checked_at
-    """)
+    """
+    sql = sql.replace("__HF_DA__", hf_da).replace("__HF_HR__", hf_hr)
+    if host_params:
+        cursor.execute(sql, {"hosts": host_params})
+    else:
+        cursor.execute(sql)
 
     # 2) 清理已不存在于 discovered_assets 的过期资产行
     cursor.execute("""

@@ -237,6 +237,7 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
     stopped = False
     processed_list = list(processed)
     checked_hosts: list[str] = []  # 已成功查询（含无结果）的主机，批量打标记
+    all_touched_hosts: list[str] = []  # 本轮全部触碰主机（资产库增量刷新用，不重置）
 
     def _flush_marks() -> None:
         """把已查主机批量写入 icp_checked_at（下次补全过滤）。"""
@@ -276,6 +277,7 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
                 hit_count += len(entries)
             ok_count += 1
             checked_hosts.append(host)  # 查询成功即标记（无论是否查到备案）
+            all_touched_hosts.append(host)
             _note_success()
             _log_event(task_id, "INFO",
                        f"[{i}/{total}] {host} → {len(entries)} 条备案")
@@ -301,7 +303,7 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
     with get_cursor() as cur:
         if cur is not None:
             try:
-                refresh_asset_library(cur)
+                refresh_asset_library(cur, hosts=(all_touched_hosts or None))
             except Exception as _al_err:
                 logger.warning(
                     "刷新资产库失败（不阻断补全收尾，靠每小时 maintenance 兜底）: %s",
