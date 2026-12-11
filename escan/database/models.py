@@ -453,6 +453,18 @@ END
 $$;
 """),
 
+    (14, "回填 scan_results.severity：旧文本格式行 severity 恒空，按模板声明补齐", """
+-- 背景：历史文本格式结果（resume/缓存重放）入库时 severity 为空，
+-- 严重度筛选/统计对其不可见。nuclei 的观测严重度即模板声明严重度，
+-- 从 poc_templates.severity 补齐（幂等：仅补 NULL 行）。
+UPDATE scan_results sr
+SET severity = pt.severity
+FROM poc_templates pt
+WHERE sr.template_id = pt.template_id
+  AND sr.severity IS NULL
+  AND pt.severity IS NOT NULL
+"""),
+
 ]
 
 
