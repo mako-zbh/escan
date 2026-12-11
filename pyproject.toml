@@ -30,16 +30,11 @@ escan = "escan.cli:main"
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = [
-    "escan",
-    "escan.agent",
-    "escan.pipeline",
-    "escan.pipeline.icp_query",
-    "escan.utils",
-    "escan.database",
-    "escan.web",
-]
+[tool.setuptools.packages.find]
+# 自动发现全部子包。原显式列表漏掉 database.dao / pipeline.steps / pipeline.icp /
+# web.routes / intel(.sources) —— wheel 里二级包只剩 icp_query，pip 安装即 ImportError
+# （Docker 未爆雷仅因 COPY 源码树运行）。
+include = ["escan*"]
 
 [tool.setuptools.package-data]
 "escan.pipeline.icp_query" = ["config.yml", "model_data/*.onnx"]

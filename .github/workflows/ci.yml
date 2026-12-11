@@ -29,6 +29,13 @@ jobs:
         run: uv run mypy
       - name: Run tests
         run: uv run pytest tests/ -q
+      - name: Build + wheel import smoke
+        # 构建产物冒烟：打包配置错误（如子包漏装）pytest 发现不了，
+        # 只有从 wheel 真实 import 一次才能暴露
+        run: |
+          uv build
+          WHEEL=$(ls dist/*.whl)
+          uv run --no-project --with "$WHEEL" python -c "import escan.database.dao, escan.pipeline.steps, escan.pipeline.icp, escan.web.routes, escan.intel.sources, escan.pipeline.icp_query; print('wheel import OK')"
 
   frontend:
     name: Frontend (lint + build)
