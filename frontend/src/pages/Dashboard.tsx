@@ -44,6 +44,23 @@ export default function Dashboard() {
     <div className="space-y-6">
       <h1 className="text-xl font-semibold">仪表盘</h1>
 
+      {stats?.maintenance_errors?.length ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+        >
+          <span aria-hidden>⚠️</span>
+          <div>
+            <p className="font-medium">
+              后台数据治理有 {stats.maintenance_errors.length} 步失败
+            </p>
+            <p className="mt-0.5 text-xs opacity-80">
+              {stats.maintenance_errors.join('；')}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {isLoading ? (
           Array.from({ length: 6 }).map((_, index) => (

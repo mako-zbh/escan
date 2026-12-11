@@ -63,6 +63,8 @@ class StatsResponse(BaseModel):
     schema_version: int = 0
     severity_dist: dict[str, int] = Field(default_factory=dict)
     recent_tasks: list[dict] = Field(default_factory=list)
+    # 后台数据治理最近一次运行的失败步骤（空 = 全部正常）
+    maintenance_errors: list[str] = Field(default_factory=list)
 
 
 # --- Templates ---

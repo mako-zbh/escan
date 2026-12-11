@@ -26,6 +26,8 @@ export interface StatsResponse {
   schema_version: number;
   severity_dist: Record<string, number>;
   recent_tasks: Record<string, unknown>[];
+  /** 后台数据治理最近一次运行的失败步骤（空 = 全部正常） */
+  maintenance_errors?: string[];
 }
 
 export interface TemplateCategoryCount {

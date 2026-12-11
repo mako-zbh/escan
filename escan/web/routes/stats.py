@@ -31,16 +31,24 @@ _stats_cache: tuple[float, dict] | None = None
 @router.get("/stats", response_model=StatsResponse, tags=["System"])
 def stats():
     global _stats_cache
+    from ...database.maintenance import last_maintenance_result
+
+    def _with_maintenance(payload: dict) -> dict:
+        # 后台数据治理的失败步骤：原只进日志（曾静默崩溃半年无人知），
+        # 露到仪表盘让失败可见。缓存只存纯 DB 数据（空结果不缓存语义
+        # 不变），治理状态在响应层叠加——缓存命中/未命中口径一致。
+        return {**payload, "maintenance_errors": last_maintenance_result().get("errors", [])}
+
     cached = _stats_cache
     if cached is not None and time.monotonic() - cached[0] < _STATS_TTL_SECONDS:
-        return cached[1]
+        return _with_maintenance(cached[1])
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
         data = _serialize(get_db_stats(cur))
     if data:
         _stats_cache = (time.monotonic(), data)
-    return data
+    return _with_maintenance(data) if data else data
 
 
 @router.get("/severity", tags=["System"])

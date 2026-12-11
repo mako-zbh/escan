@@ -29,6 +29,15 @@ from .dao import (
 
 logger = get_logger("database.maintenance")
 
+# 最近一次治理结果（进程内）。错误原本只进日志——增量刷新曾静默崩溃半年
+# 才被发现；暴露给 /api/stats 后仪表盘可对失败露角标。
+_last_result: dict[str, Any] = {"finished_at": None, "errors": []}
+
+
+def last_maintenance_result() -> dict[str, Any]:
+    """返回最近一次 run_maintenance 的结果摘要（finished_at + errors）。"""
+    return dict(_last_result)
+
 
 def run_maintenance(retain_log_days: int = 30) -> dict:
     """执行一次完整的数据治理，返回各项清理计数。
@@ -73,4 +82,10 @@ def run_maintenance(retain_log_days: int = 30) -> dict:
             "数据治理完成: 清理缓存 %d 条, 清理日志 %d 条, 清理过期任务 %d 个, 资产库 %d 条",
             result["expired_cache"], result["old_logs"], result["pruned_tasks"], result["asset_library"],
         )
+    global _last_result
+    from datetime import UTC, datetime
+    _last_result = {
+        "finished_at": datetime.now(UTC).isoformat(),
+        "errors": list(result["errors"]),
+    }
     return result
