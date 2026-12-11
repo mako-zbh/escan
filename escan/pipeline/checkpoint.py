@@ -8,12 +8,17 @@
 
 import json
 import os
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ..logging_config import get_logger
 
 logger = get_logger("pipeline.checkpoint")
+
+# 断点文件读-改-写锁：Step4 跨模板并行时多线程同时 mark_step4_template_done，
+# 无锁会互相覆盖丢标记（恢复时重扫已查过的模板）
+_checkpoint_lock = threading.Lock()
 
 _STEPS = [1, 2, 3, 4]
 _STEP_NAMES = {1: "step1", 2: "step2", 3: "step3", 4: "step4"}
@@ -167,14 +172,15 @@ def mark_step_completed(out_dir: Path, task_id: str | None, step: int) -> None:
 
 def mark_step4_template_done(out_dir: Path, task_id: str | None,
                               template_name: str) -> None:
-    """Step 4 中标记单个模板已完成（DB 优先加载）。"""
-    data = load_checkpoint(out_dir, task_id)
-    if not data:
-        return
-    done = data.setdefault("step4_templates", [])
-    if template_name not in done:
-        done.append(template_name)
-        save_checkpoint(out_dir, data)
+    """Step 4 中标记单个模板已完成（DB 优先加载；并行安全）。"""
+    with _checkpoint_lock:
+        data = load_checkpoint(out_dir, task_id)
+        if not data:
+            return
+        done = data.setdefault("step4_templates", [])
+        if template_name not in done:
+            done.append(template_name)
+            save_checkpoint(out_dir, data)
 
 
 def get_resume_step(cp: dict) -> int | None:
