@@ -191,7 +191,9 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
                 port = 443 if scheme == "https" else 80
             asset = FofaAsset(
                 url=url, host=host, ip=item.get("ip"), port=port,
-                title=item.get("title"), scheme=scheme,
+                title=item.get("web_title") or item.get("title"),
+                icp=(item.get("number") or "").strip() or None,
+                scheme=scheme,
             )
             key = asset.dedup_key
             if key not in seen:
