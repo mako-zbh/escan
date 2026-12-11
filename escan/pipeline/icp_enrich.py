@@ -294,12 +294,19 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
 
     _flush_marks()
 
-    # 收尾：刷新资产库（仅开关打开时，默认靠每小时 maintenance 兜底）；
+    # 收尾：刷新资产库 —— 补全是显式动作，完成后立即重建聚合
+    # （否则页面「有备案」筛选读到的是旧快照；P-H4 的成本痛点在扫描高频触发，
+    #  补全低频且用户此刻就是要看备案数据，不受 ASSET_LIB_REFRESH_ON_SCAN 门控）；
     # 任务状态 —— 停止的任务保持 stopped（不覆盖回 completed）
     with get_cursor() as cur:
         if cur is not None:
-            if config.getbool("ASSET_LIB_REFRESH_ON_SCAN", "false"):
+            try:
                 refresh_asset_library(cur)
+            except Exception as _al_err:
+                logger.warning(
+                    "刷新资产库失败（不阻断补全收尾，靠每小时 maintenance 兜底）: %s",
+                    _al_err, exc_info=True,
+                )
             if task_id and not stopped:
                 complete_scan_task(cur, task_id, "completed", {
                     "step1_assets": total,
