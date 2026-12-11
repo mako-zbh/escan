@@ -306,11 +306,15 @@ def query_hunter(query: str, size: int | None = None,
 
     自动选择模式：HUNTER_API_KEY 存在 → 官方 API，否则 → 代理接口。
     自动将 FOFA 语法翻译为 Hunter 语法，过滤不兼容片段。
+    HUNTER_ICP_ONLY 开启时追加 `icp.number="*"`，仅保留有备案的资产
+    （整体括号包住再与，避免与翻译结果中的 || 优先级混淆）。
     label: 可选模板名，错误日志附带。
 
     与 query_fofa 对齐：整体带指数退避重试（瞬态网络错误）。
     """
     try:
+        if config.getbool("HUNTER_ICP_ONLY", "1"):
+            query = f'({query}) && icp.number="*"'
         if _use_official_api():
             return _query_official(query, size)
         return _query_proxy(query, size)

@@ -44,6 +44,11 @@ SETTINGS_FIELDS: list[dict] = [
      "default": "", "group": "搜索引擎"},
     {"key": "HUNTER_SIZE", "label": "Hunter 每模板资产数", "type": "number",
      "default": "100", "group": "搜索引擎"},
+    {"key": "HUNTER_ICP_ONLY", "label": "Hunter 仅收录有备案资产", "type": "switch",
+     "default": "1", "group": "搜索引擎",
+     "description": "开启后 Hunter 查询自动追加 icp.number=\"*\"，只返回有 ICP 备案的资产"},
+
+
 
     # ---------- AI 模型 ----------
     {"key": "DEEPSEEK_API_KEY", "label": "DeepSeek API Key", "type": "password",
