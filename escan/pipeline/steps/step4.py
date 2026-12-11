@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -93,6 +94,53 @@ def _process_one_template_icp(
                     all_results.append(miit_entry)
         except Exception as e:
             logger.error("  [%s] MIIT ICP 查询失败: %s", template_name, e)
+
+    # MIIT 批查全空时回退逐主机路径（ip138 反查 → MIIT 单查 → 爱站兜底，
+    # 自带节流）。背景：批查连续破解验证码易触发 MIIT 限流并静默返回空
+    # （st 实测 14 域名 0 命中，同批 IP 走逐主机路径命中 3/4）；
+    # 逐主机限速 + 有界（单模板 ≤20 IP）防再触限流。
+    if ips and not any(e.get("results") for e in all_results):
+        logger.warning(
+            "  [%s] MIIT 批查 %d 个域名 0 命中（疑似限流），回退逐主机备案查询",
+            template_name, len(all_domains),
+        )
+        _log_scan_event(task_id, 4, "WARNING",
+                        f"[{template_name}] MIIT 批查无结果，回退逐主机备案查询")
+        session = None
+        try:
+            from ..icp import _build_session
+            from ..icp_enrich import _query_host_icp, _throttle, _wait_cooldown
+            session = _build_session()
+            for ip in ips[:20]:
+                check_stop(stop_event)
+                _throttle()
+                _wait_cooldown()
+                try:
+                    host_entries = _query_host_icp(ip, session, stop_event=stop_event)
+                except Exception as e:
+                    logger.debug("  [%s] 逐主机备案查询失败 %s: %s", template_name, ip, e)
+                    host_entries = []
+                usable = [e for e in host_entries
+                          if e.get("icp_number") or e.get("icp_api")]
+                if usable:
+                    all_results.append({
+                        "ip": ip,
+                        "results": [
+                            {"domain": e.get("domain") or "",
+                             "icp": e.get("icp_number"),
+                             "icp_api": e.get("icp_api"),
+                             "source": e.get("source", "aizhan")}
+                            for e in usable
+                        ],
+                    })
+                time.sleep(1.5)  # 逐主机间隔，防爱站/MIIT 限流
+        except StopScanException:
+            raise
+        except Exception as e:
+            logger.error("  [%s] 逐主机回退备案查询异常: %s", template_name, e)
+        finally:
+            if session is not None:
+                session.close()
 
     output_line = miit_format(all_results, template_name)
 

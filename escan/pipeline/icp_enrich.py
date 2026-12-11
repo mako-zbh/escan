@@ -273,8 +273,9 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
             if entries:
                 with get_cursor() as cur:
                     if cur is not None and task_id is not None:
-                        insert_icp_enrich_results(cur, task_id, entries)
-                hit_count += len(entries)
+                        # 以入库行数计数：无备案数据的空条目（如爱站仅命中域名、
+                        # icp 为空串）会被 insert 过滤，不应计入「写入 N 条备案」
+                        hit_count += insert_icp_enrich_results(cur, task_id, entries)
             ok_count += 1
             checked_hosts.append(host)  # 查询成功即标记（无论是否查到备案）
             all_touched_hosts.append(host)
