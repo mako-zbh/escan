@@ -1,7 +1,7 @@
 # 问题档案：资产库「有漏洞主机」计数与漏洞概览不一致
 
 **记录时间:** 2026-12-11
-**状态:** 修复代码已全部推送（至 dc86f47），服务器端最后一步「原子验证」待执行
+**状态:** 原子验证已执行（刷新链路正常）；真正根因 = 聚合输入缺口 + 增量刷新隐性崩溃，修复已完成待部署
 **现象:** 漏洞概览 28 条漏洞记录（16 个唯一 host），资产库「有漏洞主机」恒为 4
 
 ---
@@ -79,3 +79,57 @@ DELETE FROM scan_results WHERE severity LIKE '%"severity"%';
 2. **「有漏洞主机」类统计数字一律读 `asset_library` 快照表**——任何"实时性"诉求都必须走扫描/补全收尾的（增量）刷新，或手动按钮；直接改前端拿不到新数据。
 3. **host_results.template_id 是三环枢纽**：排查这类问题时第一条 SQL 就是查它的空值/对齐率。
 4. **nuclei 输出格式是 JSONL**：任何解析 nuclei 结果的新代码，先 `line.startswith("{")` 分流。
+
+---
+
+## 2026-12-11 原子验证结果与第二层根因（续）
+
+### ✅ 原子验证已执行（st 服务器，脚本 `scripts/verify_asset_lib.sh`）
+
+- 服务器 HEAD 拉到 635d1e9（含 dc86f47），容器 healthy，容器内代码已确认含增量刷新
+- 刷新 API 真实执行：`{'rows': 2655, 'elapsed_ms': 451}`，容器内 python 登录（密码特殊字符免疫）
+- **结果：vuln>0 仍 = 4** → 刷新链路无问题，问题在聚合输入（下方）
+
+### 三环诊断（psql 实测）
+
+```
+vuln_agg 口径 = 28 行 / 16 host（与漏洞概览吻合，链路通）
+16 host 中仅 4 个在 discovered_assets 有行；12 个孤儿 host 的资产行根本不存在
+scan_results 28 行 severity 全 NULL；raw_line 全为纯 URL 文本（0 JSON / 0 severity）
+```
+
+- **孤儿 host 机理**：`--resume` / 增量缓存（24h NUCLEI_RESULTS）会把**历史结果行回灌**
+  `scan_results`（纯 URL 行），这些 host 从未走过当前版 step1 的资产采集 →
+  discovered_assets 无行 → asset_agg 驱动的聚合把它们漏掉。**这是活功能的固有产物，会复发**
+- **severity 不可恢复**：raw_line 里没有任何 severity 信息；页面这 28 行 severity 为空是预期
+- 4 个任务的 discovered_assets 本身健康（6591 行，无 NULL host/port），保留策略未删数据
+
+### 新发现的隐性 bug：增量刷新一直崩溃（已修复）
+
+聚合 SQL 的 icp 子域回退用了 `host LIKE '%.' || i.host` —— psycopg2 带参执行时
+裸 `%` 被当格式化字符（`argument formats can't be mixed`）→ **增量刷新（扫描/补全收尾触发）
+自引入以来每次都崩**，被 `_refresh_asset_library_if_enabled` 的 warning 吞掉；
+档案里"增量模式验证通过"只是 SQL 渲染层面，从未真正带参执行过。
+
+### 修复内容（本地 escan/database/dao/asset_library.py，待提交部署）
+
+1. `vuln_hits`/`vuln_agg`：port/scheme 从 matched_url 解析（默认端口按 scheme 回退）
+2. 主查询驱动 = `asset_agg ∪ vuln_agg`：有漏洞但缺资产行的 host 也进快照（vuln-only 行）
+3. 清理 DELETE 豁免 vuln 行；增量模式下删除范围限缩到触碰主机
+4. icp 子域回退 `LIKE` → `RIGHT()`（修复增量刷新带参崩溃）
+5. SQL 内不得出现裸 `%`（含注释）——psycopg2 带参模式硬约束，RIGHT() 等价实现
+
+### 验证记录
+
+- 本地临时 PG 端到端（复刻 16 host / 12 孤儿 / icp / 旧格式行形态）：6 断言全过
+  （全量 16/16 host、孤儿行含 ICP、https:8443 解析、severity、增量不误删、增量保 icp/vuln）
+- `pytest tests/` 375 passed；ruff / mypy 干净
+
+### 新收口清单
+
+```bash
+# 本地：提交 + 推送（asset_library.py 修复 + 本档案更新）
+# 服务器（SSH host st，免密已配置）：
+cd ~/escan && git pull && docker compose up -d --build   # 必须重建，SKIP_BUILD=1 不够
+SKIP_BUILD=0 bash scripts/verify_asset_lib.sh            # 预期：vuln>0 = 16（4 → 16）
+```

@@ -10,7 +10,10 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
 
     聚合来源：discovered_assets（URL/标题/指纹/类别/引擎/计数/时间），
     icp_results（备案号/主体/省份/性质，按 IP 或域名关联），
-    host_results×scan_results（主机漏洞数与最高危等级）。
+    host_results×scan_results（主机漏洞数与最高危等级）。有漏洞但缺
+    discovered_assets 行的 host（续扫/增量缓存回灌的历史命中）也会以
+    matched_url 解析出的 host+port+scheme 进入资产库，保证「有漏洞主机」
+    与漏洞概览口径一致。
 
     hosts=None 时全量重建（小时级兜底/手动）；传入主机列表时**增量刷新**：
     仅重算这些 host 的行（扫描/补全完成后调用，成本与任务规模成正比，
@@ -89,32 +92,56 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
             ORDER BY host, (icp_number IS NULL) ASC,
                      (icp_company IS NULL OR icp_company = '') ASC, queried_at DESC
         ),
-        vuln_agg AS (
-            SELECT lower(hr.host) AS host, COUNT(*) AS vuln_count, MAX(sr.severity) AS severity_max
+        vuln_hits AS (
+            -- 三环命中行：host × (port, scheme 从 matched_url 解析，缺省按 scheme 默认端口)。
+            -- 续扫/增量缓存会把历史结果行回灌 scan_results，其 host 从未走过 step1
+            -- 资产采集（discovered_assets 无行）——若仅以 asset_agg 驱动，这类 host
+            -- 的漏洞计数会凭空丢失（资产库「有漏洞主机」< 漏洞概览，事故档案
+            -- .planning/notes/asset-library-stale-snapshot-debug.md）。
+            SELECT lower(hr.host) AS host,
+                   COALESCE(
+                       (regexp_match(sr.matched_url, '^https?://[^/:]+(?::(\\d+))?'))[1]::int,
+                       CASE WHEN LEFT(sr.matched_url, 8) = 'https://' THEN 443 ELSE 80 END
+                   ) AS port,
+                   CASE WHEN LEFT(sr.matched_url, 8) = 'https://' THEN 'https' ELSE 'http' END AS scheme,
+                   sr.severity
             FROM host_results hr
             JOIN scan_results sr
               ON sr.task_id = hr.task_id AND sr.template_id = hr.template_id
              AND lower((regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]) = lower(hr.host)
             __HF_HR__
-            GROUP BY 1
+        ),
+        vuln_agg AS (
+            SELECT host, port, scheme, COUNT(*) AS vuln_count, MAX(severity) AS severity_max
+            FROM vuln_hits
+            GROUP BY 1, 2, 3
         )
         INSERT INTO asset_library
             (host, port, scheme, title, fingerprints, category, engines,
              icp_number, icp_company, icp_province, icp_nature,
              template_count, url_count, task_count, vuln_count, severity_max,
              first_seen_at, last_seen_at)
-        SELECT a.host, a.port, a.scheme, a.title,
+        SELECT u.host, u.port, u.scheme, a.title,
                COALESCE(a.fingerprints, '{}'), c.category, COALESCE(a.engines, '{}'),
                i.icp_number, i.icp_company, i.icp_province, i.icp_nature,
-               a.template_count, a.url_count, a.task_count,
+               COALESCE(a.template_count, 0), COALESCE(a.url_count, 0), COALESCE(a.task_count, 0),
                COALESCE(v.vuln_count, 0), v.severity_max,
                a.first_seen_at, a.last_seen_at
-        FROM asset_agg a
+        FROM (
+            -- 驱动集 = 已发现资产 ∪ 有漏洞主机（vuln-only 行保住历史回灌命中的计数）
+            SELECT host, port, scheme FROM asset_agg
+            UNION
+            SELECT host, port, scheme FROM vuln_agg
+        ) u
+        LEFT JOIN asset_agg a
+               ON a.host = u.host AND a.port = u.port AND a.scheme = u.scheme
         LEFT JOIN cat_agg c
-               ON c.host = a.host AND c.port = a.port AND c.scheme = a.scheme
+               ON c.host = u.host AND c.port = u.port AND c.scheme = u.scheme
         LEFT JOIN LATERAL (
             SELECT i.* FROM icp_dedup i
-            WHERE i.host = a.host OR a.host LIKE '%.' || i.host
+            -- 子域回退匹配用 RIGHT() 实现（等价于通配符后缀匹配）：
+            -- psycopg2 带参执行时 SQL 里的裸百分号会被当格式化字符，曾致增量刷新隐性失败
+            WHERE i.host = u.host OR RIGHT(u.host, LENGTH(i.host) + 1) = '.' || i.host
             -- 优先有备案号的行，其次有主体名，再取更具体（更长）域名，最后最新
             ORDER BY (i.icp_number IS NULL) ASC,
                      (i.icp_company IS NULL OR i.icp_company = '') ASC,
@@ -122,7 +149,8 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
                      i.queried_at DESC
             LIMIT 1
         ) i ON true
-        LEFT JOIN vuln_agg v ON v.host = a.host
+        LEFT JOIN vuln_agg v
+               ON v.host = u.host AND v.port = u.port AND v.scheme = u.scheme
         ON CONFLICT (host, port, scheme) DO UPDATE SET
             title = EXCLUDED.title,
             fingerprints = EXCLUDED.fingerprints,
@@ -148,15 +176,37 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
     else:
         cursor.execute(sql)
 
-    # 2) 清理已不存在于 discovered_assets 的过期资产行
-    cursor.execute("""
+    # 2) 清理过期资产行：discovered_assets 无对应行、且当前也没有漏洞命中的行。
+    #    vuln-only 行必须豁免（同 vuln_hits 的端口解析口径），否则上面 UNION 的
+    #    保活会被这里删掉；增量模式下删除范围限缩到触碰主机，避免误删其他主机。
+    hf_al = "AND lower(al.host) = ANY(%(hosts)s)" if host_params else ""
+    cleanup = """
         DELETE FROM asset_library al
         WHERE NOT EXISTS (
             SELECT 1 FROM discovered_assets da
             WHERE lower(da.host) = al.host AND da.port = al.port
               AND lower(da.scheme) = al.scheme
         )
-    """)
+        AND NOT EXISTS (
+            SELECT 1
+            FROM host_results hr
+            JOIN scan_results sr
+              ON sr.task_id = hr.task_id AND sr.template_id = hr.template_id
+             AND lower((regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]) = al.host
+            WHERE COALESCE(
+                      (regexp_match(sr.matched_url, '^https?://[^/:]+(?::(\\d+))?'))[1]::int,
+                      CASE WHEN LEFT(sr.matched_url, 8) = 'https://' THEN 443 ELSE 80 END
+                  ) = al.port
+              AND (CASE WHEN LEFT(sr.matched_url, 8) = 'https://' THEN 'https' ELSE 'http' END)
+                  = al.scheme
+        )
+        __HF_AL__
+    """
+    cleanup = cleanup.replace("__HF_AL__", hf_al)
+    if host_params:
+        cursor.execute(cleanup, {"hosts": host_params})
+    else:
+        cursor.execute(cleanup)
 
     cursor.execute("SELECT COUNT(*) FROM asset_library")
     return cursor.fetchone()[0]
