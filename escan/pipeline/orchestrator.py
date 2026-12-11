@@ -302,7 +302,7 @@ def run_categorized(
         filter_str=filter_str,
     )
 
-    results = {
+    results: dict[str, int | str] = {
         "step1": asset_count,
         "step2": vuln_count,
         "step3": host_count,
@@ -314,6 +314,24 @@ def run_categorized(
     if task_id:
         with get_cursor() as cur:
             complete_scan_task(cur, task_id, "completed", results)
+
+        # 漏洞入库核验：step2 统计命中数与 scan_results 实际行数不一致时显著告警
+        # （历史教训：nuclei -j JSONL 被按文本格式解析，行已入库但字段全碎）
+        try:
+            from ..database.dao import count_scan_results
+            with get_cursor() as cur:
+                if cur is None:
+                    raise RuntimeError("no db")
+                n = count_scan_results(cur, task_id)
+                if n == 0 and int(results.get("step2", 0) or 0) > 0:
+                    logger.warning(
+                        "漏洞入库核验异常: task=%s step2 统计 %d 个命中但 scan_results=0 行",
+                        task_id, int(results.get("step2", 0) or 0),
+                    )
+                else:
+                    logger.info("漏洞入库核验: task=%s scan_results=%d 行", task_id, n)
+        except Exception:
+            logger.debug("漏洞入库核验跳过（无 DB）", exc_info=True)
 
     _refresh_asset_library_if_enabled()
 
@@ -471,7 +489,7 @@ def run_categorized_incremental(
         filter_str=filter_str,
     )
 
-    results = {
+    results: dict[str, int | str] = {
         "step1": asset_count,
         "step2": vuln_count,
         "step3": host_count,

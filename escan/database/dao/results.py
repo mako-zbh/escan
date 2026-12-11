@@ -6,22 +6,49 @@ from typing import Any
 
 def insert_scan_results(cursor: Any, task_id: str, template_id: str,
                          lines: list[str]) -> int:
-    """批量插入 nuclei 扫描结果。每行格式: [template] [proto] [severity] URL"""
+    """批量插入 nuclei 扫描结果。返回实际插入行数。
+
+    兼容两种行格式：
+    - nuclei -j（JSONL，当前管线默认）：按 matched-at/type/info.severity 取值
+    - 旧文本格式 `[template] [protocol] [severity] url`（resume 读历史结果文件）
+
+    事故背景：曾长期按文本格式解析 JSONL 行，severity/matched_url 全为 JSON
+    碎片 —— 行已入库但页面按 severity/URL 检索时等于不存在。
+    """
     if cursor is None or not lines:
         return 0
 
-    from psycopg2.extras import execute_values
+    import json as _json
 
     rows = []
     for line in lines:
         line = line.strip()
         if not line:
             continue
-        # 解析: [template-name] [protocol] [severity] url
-        parts = line.split(" ", 3)
-        protocol = parts[1].strip("[]") if len(parts) > 1 else None
-        severity = parts[2].strip("[]") if len(parts) > 2 else None
-        matched_url = parts[3] if len(parts) > 3 else (parts[0] if len(parts) == 1 else line)
+        protocol: str | None = None
+        severity: str | None = None
+        matched_url = line
+        if line.startswith("{"):
+            # JSONL：一字段一字义，不猜位置
+            try:
+                j = _json.loads(line)
+                protocol = j.get("type") or None
+                info = j.get("info") or {}
+                if isinstance(info, dict):
+                    severity = info.get("severity") or None
+                matched_url = (j.get("matched-at") or j.get("url")
+                               or j.get("host") or line)
+            except _json.JSONDecodeError:
+                pass  # 半行/截断 JSON：整行进 raw_line，字段留空
+        else:
+            # 旧文本格式: [template-name] [protocol] [severity] url
+            # （nuclei v3 文本输出 url 也带 []，一并剥掉）
+            parts = line.split(" ", 3)
+            protocol = parts[1].strip("[]") if len(parts) > 1 else None
+            severity = parts[2].strip("[]") if len(parts) > 2 else None
+            matched_url = (parts[3] if len(parts) > 3
+                           else (parts[0] if len(parts) == 1 else line))
+            matched_url = matched_url.strip("[]")
         rows.append((
             str(uuid.uuid4()), task_id, template_id,
             protocol, severity, matched_url, line,
@@ -30,6 +57,8 @@ def insert_scan_results(cursor: Any, task_id: str, template_id: str,
     if not rows:
         return 0
 
+    from psycopg2.extras import execute_values
+
     execute_values(cursor, """
         INSERT INTO scan_results
             (result_id, task_id, template_id, protocol, severity, matched_url, raw_line)
@@ -37,6 +66,16 @@ def insert_scan_results(cursor: Any, task_id: str, template_id: str,
         ON CONFLICT (task_id, template_id, matched_url) DO NOTHING
     """, rows, page_size=200)
     return cursor.rowcount
+
+
+def count_scan_results(cursor: Any, task_id: str) -> int:
+    """某任务的漏洞结果行数（完成后入库核验用）。"""
+    if cursor is None:
+        return 0
+    cursor.execute(
+        "SELECT COUNT(*) FROM scan_results WHERE task_id = %s", (task_id,)
+    )
+    return cursor.fetchone()[0]
 
 
 def get_scan_results_by_task(cursor: Any, task_id: str) -> list[dict]:

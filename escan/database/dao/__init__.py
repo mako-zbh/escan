@@ -51,6 +51,7 @@ from .results import (
 from .results import (
     _build_vuln_where as _build_vuln_where,
 )
+from .results import count_scan_results as count_scan_results
 from .results import export_vulnerabilities as export_vulnerabilities
 from .results import get_scan_results_by_task as get_scan_results_by_task
 from .results import insert_host_results as insert_host_results
