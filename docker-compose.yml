@@ -46,6 +46,8 @@ services:
       args:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        NUCLEI_VERSION: ${NUCLEI_VERSION:-3.4.1}
+        NUCLEI_MIRROR_PREFIX: ${NUCLEI_MIRROR_PREFIX:-https://ghfast.top/}
     container_name: escan-app
     restart: unless-stopped
     ports:

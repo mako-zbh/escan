@@ -32,7 +32,8 @@ CHECKSUMS_URL="https://github.com/projectdiscovery/nuclei/releases/download/v${N
 ZIP_NAME="nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}.zip"
 ZIP_PATH="/tmp/${ZIP_NAME}"
 # GitHub 直连不通时用国内镜像（ghfast.top）作为 fallback
-MIRROR_PREFIX="https://ghfast.top/"
+# GitHub 直连不通时用国内镜像作为 fallback（可用 NUCLEI_MIRROR_PREFIX 覆盖）
+MIRROR_PREFIX="${NUCLEI_MIRROR_PREFIX:-https://ghfast.top/}"
 echo "[nuclei] 下载: $URL"
 
 # 尝试下载（最多 3 次，每次超时 120s；GitHub 失败后尝试镜像）

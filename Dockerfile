@@ -6,8 +6,8 @@
 # 若构建环境无法访问 npm registry，可预构建宿主 frontend/dist，
 # 将下方 COPY 行切换为宿主产物（见注释）。
 #
-# nuclei 二进制在运行时由 entrypoint 下载（避免构建环境无法访问
-# github 导致构建失败）。
+# nuclei 二进制在构建期预下载（ghfast.top 镜像回退，失败不阻断构建），
+# entrypoint 启动时检测缺失才补下载。
 # ============================================================
 
 # ---- Stage 1: 前端构建 ----
@@ -67,6 +67,15 @@ RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin escan \
 USER escan
 ENV PATH="/home/escan/.local/bin:${PATH}" \
     NUCLEI_BIN="/home/escan/.local/bin/nuclei"
+
+# --- 构建期预下载 nuclei（ARG 可传 NUCLEI_VERSION / NUCLEI_MIRROR_PREFIX 换源）---
+# 以 escan 用户身份安装到 $HOME/.local/bin，与上方 ENV/NUCLEI_PATH 配置一致；
+# 失败不阻断构建（国内网络 GitHub 偶发不可达），entrypoint 启动时会检测并重试
+ARG NUCLEI_VERSION="3.4.1"
+ARG NUCLEI_MIRROR_PREFIX="https://ghfast.top/"
+ENV NUCLEI_VERSION="${NUCLEI_VERSION}" \
+    NUCLEI_MIRROR_PREFIX="${NUCLEI_MIRROR_PREFIX}"
+RUN sh scripts/download_nuclei.sh || echo "[build] nuclei 预下载失败，启动时将重试"
 
 EXPOSE 5050
 
