@@ -31,9 +31,10 @@ _PROXY_TOGGLE_KEYS = ["PROXY_ENABLED_FOFA", "PROXY_ENABLED_HUNTER", "PROXY_ENABL
 
 
 def _get_proxy_file_path() -> FsPath:
-    """代理文件绝对路径。"""
+    """代理文件绝对路径（运行时读取，热重载生效 —— 与池加载 config.get 保持一致）。"""
+    from ... import config
     from ...config import PROXY_FILE, ROOT_DIR
-    p = FsPath(PROXY_FILE)
+    p = FsPath(config.get("PROXY_FILE", PROXY_FILE))
     if not p.is_absolute():
         p = ROOT_DIR / p
     return p
