@@ -96,6 +96,10 @@ export const getTemplates = (
   return fetchJSON<TemplateListResponse>(`/templates?${qs}`);
 };
 
+/** 系统类型分布（分类筛选下拉数据源；值由模板 tags/名称自动分类而来） */
+export const getTemplateCategories = () =>
+  fetchJSON<{ category: string; count: number }[]>('/templates/categories');
+
 export const getTemplateDetail = (id: string) =>
   fetchJSON<TemplateDetail>(`/templates/${id}`);
 

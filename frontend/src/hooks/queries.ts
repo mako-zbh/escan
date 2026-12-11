@@ -68,6 +68,12 @@ export const useTemplates = (params: Record<string, string | number>) =>
     placeholderData: keepPreviousData,
   });
 
+export const useTemplateCategories = () =>
+  useQuery({
+    queryKey: queryKeys.templates.all,
+    queryFn: () => api.getTemplateCategories(),
+  });
+
 export const useTemplateDetail = (id: string) =>
   useQuery({
     queryKey: queryKeys.templates.detail(id),

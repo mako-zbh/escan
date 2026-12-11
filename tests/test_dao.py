@@ -190,3 +190,45 @@ class TestBuildVulnWhere:
         assert "(pt.name ILIKE %s OR sr.matched_url ILIKE %s)" in clause
         assert "EXISTS (" in clause
         assert params == ["high", "%redis%", "%redis%"]
+
+# ---------------------------------------------------------------------------
+# 模板分类（tags 自动分类）：列表 category 筛选 + 分类分布
+# ---------------------------------------------------------------------------
+from escan.database.dao import list_template_categories as _ltc
+from escan.database.dao import list_templates as _lt
+
+
+def _row12():
+    return tuple(range(12))
+
+
+def test_list_templates_category_filter_sql_shape():
+    """category 传入时进内层 WHERE，SELECT 含 pt.category 字段。"""
+    cur = FakeCursor(result_map={
+        "ORDER BY asset_count": [_row12()],   # 主查询 fetchall
+        "COUNT(*)": [(30,)],                  # 计数查询 fetchone
+    })
+    _lt(cur, 30, 0, severity="high", search="", has_icp="", category="OA 办公")
+    main_sql = cur.executed[0][0]
+    assert "pt.category = %s" in main_sql
+    assert "pt.category," in main_sql
+    assert "OA 办公" in cur.last_params
+
+
+def test_list_templates_no_category_filter_by_default():
+    cur = FakeCursor(result_map={
+        "ORDER BY asset_count": [_row12()],
+        "COUNT(*)": [(30,)],
+    })
+    _lt(cur, 30, 0)
+    assert "pt.category = %s" not in cur.executed[0][0]
+
+
+def test_list_template_categories_groups_and_orders():
+    cur = FakeCursor(result_map={"GROUP BY": [("OA 办公", 12), ("其他系统", 3)]})
+    rows = _ltc(cur)
+    assert rows == [
+        {"category": "OA 办公", "count": 12},
+        {"category": "其他系统", "count": 3},
+    ]
+    assert "GROUP BY" in cur.last_sql

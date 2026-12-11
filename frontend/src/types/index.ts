@@ -28,10 +28,16 @@ export interface StatsResponse {
   recent_tasks: Record<string, unknown>[];
 }
 
+export interface TemplateCategoryCount {
+  category: string;
+  count: number;
+}
+
 export interface TemplateItem {
   template_id: string;
   name: string;
   severity: string | null;
+  category: string | null;
   fofa_query: string | null;
   file_path: string | null;
   created_at: string | null;

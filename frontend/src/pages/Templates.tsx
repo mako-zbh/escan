@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useTemplates, useSyncTemplates, useStartScan } from '../hooks/queries';
+import { useTemplates, useTemplateCategories, useSyncTemplates, useStartScan } from '../hooks/queries';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RefreshCw, Play } from 'lucide-react';
@@ -30,7 +30,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 
 const PAGE_SIZE = 30;
-const COLUMN_COUNT = 8;
+const COLUMN_COUNT = 9;
 
 export default function Templates() {
   const navigate = useNavigate();
@@ -38,7 +38,9 @@ export default function Templates() {
   const [search, setSearch] = useState('');
   const [severity, setSeverity] = useState('');
   const [hasIcp, setHasIcp] = useState('');
+  const [category, setCategory] = useState('');
   const syncM = useSyncTemplates();
+  const { data: categories } = useTemplateCategories();
   const scanM = useStartScan();
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
@@ -88,7 +90,7 @@ export default function Templates() {
   // TanStack Query：筛选/分页参数进 queryKey，过期响应由缓存层天然丢弃（替代 seqRef）
   const {
     data, isLoading, error,
-  } = useTemplates({ limit: PAGE_SIZE, offset, search, severity, has_icp: hasIcp });
+  } = useTemplates({ limit: PAGE_SIZE, offset, search, severity, has_icp: hasIcp, category });
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
 
@@ -133,6 +135,9 @@ export default function Templates() {
         search={search}
         severity={severity}
         hasIcp={hasIcp}
+        category={category}
+        onCategoryChange={v => { setCategory(v); setOffset(0); }}
+        categories={categories ?? []}
         onSearchChange={v => { setSearch(v); setOffset(0); }}
         onSeverityChange={v => { setSeverity(v); setOffset(0); }}
         onHasIcpChange={v => { setHasIcp(v); setOffset(0); }}
@@ -151,6 +156,7 @@ export default function Templates() {
                   />
                 </TableHead>
                 <TableHead>模板名称</TableHead>
+                <TableHead>分类</TableHead>
                 <TableHead>级别</TableHead>
                 <TableHead className="text-right">资产数</TableHead>
                 <TableHead className="text-right">命中数</TableHead>
@@ -194,6 +200,9 @@ export default function Templates() {
                       />
                     </TableCell>
                     <TableCell className="font-medium">{t.name}</TableCell>
+                    <TableCell>
+                      <Badge variant="secondary">{t.category || '其他系统'}</Badge>
+                    </TableCell>
                     <TableCell>
                       <Badge variant="outline" className={severityBadgeClass(t.severity)}>
                         {t.severity || '-'}

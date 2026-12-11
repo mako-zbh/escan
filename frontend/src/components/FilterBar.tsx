@@ -9,6 +9,11 @@ import {
 } from '@/components/ui/select';
 import { X } from 'lucide-react';
 
+interface TemplateCategoryOption {
+  category: string;
+  count: number;
+}
+
 interface FilterBarProps {
   search: string;
   severity: string;
@@ -16,6 +21,10 @@ interface FilterBarProps {
   onSearchChange: (value: string) => void;
   onSeverityChange: (value: string) => void;
   onHasIcpChange: (value: string) => void;
+  /** 模板库专用：系统类型（tags 自动分类）筛选，不传则不显示 */
+  category?: string;
+  onCategoryChange?: (value: string) => void;
+  categories?: TemplateCategoryOption[];
 }
 
 const SEVERITY_OPTIONS = [
@@ -39,13 +48,18 @@ export default function FilterBar({
   onSearchChange,
   onSeverityChange,
   onHasIcpChange,
+  category,
+  onCategoryChange,
+  categories,
 }: FilterBarProps) {
-  const hasFilter = search !== '' || severity !== '' || hasIcp !== '';
+  const hasFilter =
+    search !== '' || severity !== '' || hasIcp !== '' || (category ?? '') !== '';
 
   const clearFilters = () => {
     onSearchChange('');
     onSeverityChange('');
     onHasIcpChange('');
+    onCategoryChange?.('');
   };
 
   return (
@@ -57,6 +71,22 @@ export default function FilterBar({
         onChange={e => onSearchChange(e.target.value)}
         className="w-56"
       />
+
+      {categories && onCategoryChange && (
+        <Select value={category ?? ''} onValueChange={onCategoryChange}>
+          <SelectTrigger className="w-40">
+            <SelectValue placeholder="全部分类" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">全部分类</SelectItem>
+            {categories.map(c => (
+              <SelectItem key={c.category} value={c.category}>
+                {c.category} ({c.count})
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
 
       <Select value={severity} onValueChange={onSeverityChange}>
         <SelectTrigger className="w-36">

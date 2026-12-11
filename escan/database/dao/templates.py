@@ -42,6 +42,19 @@ def upsert_poc_template(cursor: Any, data: dict) -> bool:
     return _ok(cursor.rowcount)
 
 
+def list_template_categories(cursor: Any) -> list[dict]:
+    """系统类型分布（模板库分类筛选下拉用）：[{category, count}]，按数量降序。"""
+    if cursor is None:
+        return []
+    cursor.execute("""
+        SELECT COALESCE(category, '其他系统') AS category, COUNT(*) AS count
+        FROM poc_templates
+        GROUP BY 1
+        ORDER BY count DESC, category
+    """)
+    return [dict(zip(("category", "count"), row)) for row in cursor.fetchall()]
+
+
 def get_poc_template_files(cursor: Any, template_ids: list[str]) -> dict[str, str | None]:
     """批量查模板登记的文件路径（勾选扫描用）；未登记的 ID 不在返回 dict 中。"""
     if cursor is None or not template_ids:
@@ -72,8 +85,12 @@ def get_poc_template(cursor: Any, template_id: str) -> dict | None:
 # --- 模板列表/详情聚合查询（自 web/routes/templates.py 收拢，D-09）---
 
 def list_templates(cursor: Any, limit: int, offset: int, severity: str = "",
-                   search: str = "", has_icp: str = "") -> tuple[list[dict], int]:
-    """模板列表（coverage 聚合统计 + 筛选 + 分页），返回 (items, total)。"""
+                   search: str = "", has_icp: str = "", category: str = "") -> tuple[list[dict], int]:
+    """模板列表（coverage 聚合统计 + 筛选 + 分页），返回 (items, total)。
+
+    category: 按系统类型筛选（值来自 classify_template 自动分类，见
+    utils/system_category.py，由模板 tags/名称推导）。
+    """
     if cursor is None:
         return [], 0
 
@@ -89,6 +106,10 @@ def list_templates(cursor: Any, limit: int, offset: int, severity: str = "",
         inner_where.append("pt.name ILIKE %s")
         params.append(f"%{search}%")
 
+    if category:
+        inner_where.append("pt.category = %s")
+        params.append(category)
+
     if has_icp == "1":
         outer_where.append("icp_count > 0")
     elif has_icp == "0":
@@ -100,7 +121,7 @@ def list_templates(cursor: Any, limit: int, offset: int, severity: str = "",
     cursor.execute(f"""
         WITH template_stats AS (
             SELECT pt.template_id, pt.name, pt.severity, pt.fofa_query, pt.file_path,
-                   pt.created_at, pt.updated_at,
+                   pt.category, pt.created_at, pt.updated_at,
                    COALESCE(tc.total_assets, 0) AS asset_count,
                    COALESCE(tc.total_hits, 0) AS hit_count,
                    COALESCE(tc.domain_count, 0) AS domain_count,
@@ -129,7 +150,7 @@ def list_templates(cursor: Any, limit: int, offset: int, severity: str = "",
     """, params + [limit, offset])
 
     items = [dict(zip(
-        ("template_id", "name", "severity", "fofa_query", "file_path",
+        ("template_id", "name", "severity", "fofa_query", "file_path", "category",
          "created_at", "updated_at",
          "asset_count", "hit_count", "domain_count", "icp_count"), row
     )) for row in cursor.fetchall()]

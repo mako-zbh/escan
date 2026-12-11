@@ -73,6 +73,7 @@ class TemplateItem(BaseModel):
     severity: str | None = None
     fofa_query: str | None = None
     file_path: str | None = None
+    category: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     asset_count: int = 0

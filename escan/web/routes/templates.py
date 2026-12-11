@@ -13,6 +13,9 @@ from ...database.dao import (
     list_template_vulns,
 )
 from ...database.dao import (
+    list_template_categories as dao_list_template_categories,
+)
+from ...database.dao import (
     list_templates as dao_list_templates,
 )
 from ..models import (
@@ -34,13 +37,23 @@ def list_templates(
     severity: str = Query(default=""),
     search: str = Query(default=""),
     has_icp: str = Query(default=""),
+    category: str = Query(default="", description="系统类型筛选（tags 自动分类）"),
 ):
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
 
-        items, total = dao_list_templates(cur, limit, offset, severity, search, has_icp)
+        items, total = dao_list_templates(cur, limit, offset, severity, search, has_icp, category)
         return {"items": _serialize(items), "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/templates/categories", tags=["Templates"])
+def template_categories():
+    """系统类型分布（分类筛选下拉数据源；值由模板 tags/名称自动分类而来）。"""
+    with get_cursor() as cur:
+        if cur is None:
+            raise HTTPException(status_code=503, detail="database not available")
+        return _serialize(dao_list_template_categories(cur))
 
 
 @router.post("/templates/sync", tags=["Templates"])
