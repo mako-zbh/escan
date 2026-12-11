@@ -182,7 +182,11 @@ context: 三个并行调研 agent 的完整发现：性能与规模 / 代码可�
 
 **N-3（LOW）：依赖瘦身** —— numpy/pillow/ujson/aiohttp 仅 vendored icp_query（ymicp/ipv6_pool）使用，可挪 optional extra；`model_data/*.onnx` 打包但源码无 onnxruntime import（疑似遗留，待确认）。
 
-**N-4（LOW，功能观察）：icp_results 生产仅 2 行** —— step4 备案补全落库覆盖极低，「有备案」价值受限，值得单独排查 step4 失败/跳过率（数据覆盖问题而非性能问题）。
+**N-4（LOW→已破案，2026-12-11 晚）：icp_results 生产仅 2 行的根因链**
+- 实测三源全部健康：ip138 反查 47.94.20.217 → 含 hellopp.cn；MIIT 单查 hellopp.cn 秒回 京ICP备13046262号（滑块 26ms 破解）；爱站兜底 3/4 命中。
+- 根因 = **step4 的 MIIT 批查对 14 个域名连续破解验证码触发限流，静默返回空**（无 pacing、无报错，日志显示「已备案 0」）；而 enrich 逐主机路径带 `_throttle/_wait_cooldown` + 爱站兜底所以能命中。
+- 次因 = enrich `hit_count += len(entries)` 把无备案数据的空条目（爱站仅命中域名）也算进「写入 N 条备案」——日志计数与库行数不一致（3 vs 1）。
+- 修复：① step4 批查全空时回退逐主机路径（≤20 IP 有界 + 1.5s 间隔，复用 enrich 机制）；② enrich 计数改用 insert 行数。
 
 **N-5（信息，无需行动）**：安全核查通过——JWT_SECRET 未配置时启动随机生成（auth.py:7 文档明确）、auth 有测试；FOFA 限速有 _rate_lock（fofa.py:34）并行安全，step1 并行收益受 FOFA 服务端限速约束（防封是故意的）。另：仓库根 `_run_icp_task0871a435.py`、`nuclei-poc.zip`、已删除的 LICENSE 为未跟踪杂物，可顺手清理。
 

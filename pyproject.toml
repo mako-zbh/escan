@@ -37,7 +37,9 @@ build-backend = "setuptools.build_meta"
 include = ["escan*"]
 
 [tool.setuptools.package-data]
-"escan.pipeline.icp_query" = ["config.yml", "model_data/*.onnx"]
+# model_data/*.onnx 已移除：源码无 onnxruntime 依赖，验证码识别走
+# numpy/PIL 内置实现（2026-12-11 确认死重，-98MB 仓库/镜像体积）
+"escan.pipeline.icp_query" = ["config.yml"]
 
 [dependency-groups]
 dev = [
@@ -45,6 +47,14 @@ dev = [
     "mypy>=2.3.0",
     "pytest>=9.0.3",
     "ruff>=0.16.3",
+]
+
+[tool.pytest.ini_options]
+# 三方库噪音过滤（aiohttp 3.13 在 py3.13 上的弃用提示、starlette testclient
+# 的 httpx2 迁移预告——均等待上游修复，非本仓代码问题）
+filterwarnings = [
+    "ignore::DeprecationWarning:aiohttp",
+    "ignore:Using .httpx. with .starlette.testclient.",
 ]
 
 [tool.ruff]
