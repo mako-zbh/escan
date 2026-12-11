@@ -36,9 +36,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 # Python 依赖（利用 Docker 层缓存：先装依赖再拷代码）
+# 注意：requirements.txt 由 uv export 生成、首行含 `-e .`（项目自引用），
+# 此阶段刻意不拷贝源码/披项目元数据，运行时由 /app 下的 escan/ 目录直接导入，
+# 因此构建时过滤掉 `-e .` 行再安装（改 requirements.txt 会被下次 export 覆盖）
 COPY requirements.txt .
 ARG PIP_INDEX_URL=https://pypi.org/simple
-RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r requirements.txt
+RUN grep -vE '^(-e[[:space:]]+)?\.[[:space:]]*$' requirements.txt > /tmp/requirements.docker.txt \
+    && pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r /tmp/requirements.docker.txt
 
 # 应用代码
 COPY escan/ escan/
