@@ -1,9 +1,11 @@
 """POC 模板表（poc_templates）数据访问。"""
 
+from typing import Any
+
 from .common import _ok
 
 
-def upsert_poc_template(cursor, data: dict) -> bool:
+def upsert_poc_template(cursor: Any, data: dict) -> bool:
     """插入或更新 POC 模板。
 
     category 未显式传入时按指纹/名称自动分类；已存在的 category
@@ -40,7 +42,7 @@ def upsert_poc_template(cursor, data: dict) -> bool:
     return _ok(cursor.rowcount)
 
 
-def get_poc_template(cursor, template_id: str) -> dict | None:
+def get_poc_template(cursor: Any, template_id: str) -> dict | None:
     if cursor is None:
         return None
     cursor.execute(
@@ -58,7 +60,7 @@ def get_poc_template(cursor, template_id: str) -> dict | None:
 
 # --- 模板列表/详情聚合查询（自 web/routes/templates.py 收拢，D-09）---
 
-def list_templates(cursor, limit: int, offset: int, severity: str = "",
+def list_templates(cursor: Any, limit: int, offset: int, severity: str = "",
                    search: str = "", has_icp: str = "") -> tuple[list[dict], int]:
     """模板列表（coverage 聚合统计 + 筛选 + 分页），返回 (items, total)。"""
     if cursor is None:
@@ -146,7 +148,7 @@ def list_templates(cursor, limit: int, offset: int, severity: str = "",
     return items, total
 
 
-def get_template_detail(cursor, template_id: str) -> dict | None:
+def get_template_detail(cursor: Any, template_id: str) -> dict | None:
     """模板详情：基础行 + 各任务扫描覆盖 + ICP 汇总。模板不存在返回 None。"""
     if cursor is None:
         return None
@@ -200,7 +202,7 @@ def get_template_detail(cursor, template_id: str) -> dict | None:
     return template
 
 
-def list_template_urls(cursor, template_id: str, task_id: str = "") -> list[dict]:
+def list_template_urls(cursor: Any, template_id: str, task_id: str = "") -> list[dict]:
     """模板关联的资产 URL 明细（含 ICP 关联列），可选按任务过滤。"""
     if cursor is None:
         return []
@@ -235,7 +237,7 @@ def list_template_urls(cursor, template_id: str, task_id: str = "") -> list[dict
     return [dict(zip(columns, r)) for r in cursor.fetchall()]
 
 
-def list_template_domains(cursor, template_id: str, task_id: str = "") -> list[dict]:
+def list_template_domains(cursor: Any, template_id: str, task_id: str = "") -> list[dict]:
     """模板提取到的主机/域名列表，可选按任务过滤。"""
     if cursor is None:
         return []
@@ -259,7 +261,7 @@ def list_template_domains(cursor, template_id: str, task_id: str = "") -> list[d
     return [dict(zip(columns, r)) for r in cursor.fetchall()]
 
 
-def list_template_icp(cursor, template_id: str, task_id: str = "") -> list[dict]:
+def list_template_icp(cursor: Any, template_id: str, task_id: str = "") -> list[dict]:
     """模板关联的 ICP 备案记录（去重），可选按任务过滤。"""
     if cursor is None:
         return []
@@ -290,7 +292,7 @@ def list_template_icp(cursor, template_id: str, task_id: str = "") -> list[dict]
     return [dict(zip(columns, r)) for r in cursor.fetchall()]
 
 
-def list_template_vulns(cursor, template_id: str, task_id: str = "") -> list[dict]:
+def list_template_vulns(cursor: Any, template_id: str, task_id: str = "") -> list[dict]:
     """模板命中的漏洞结果列表，可选按任务过滤。"""
     if cursor is None:
         return []

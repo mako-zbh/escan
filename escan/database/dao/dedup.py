@@ -1,11 +1,12 @@
 """去重索引（dedup_index）数据访问。"""
 
 import json
+from typing import Any
 
 from .common import _ok
 
 
-def rebuild_dedup_index(cursor, entries: list[dict]) -> int:
+def rebuild_dedup_index(cursor: Any, entries: list[dict]) -> int:
     """全量重建去重索引（先清空再插入）。"""
     if cursor is None:
         return 0
@@ -24,7 +25,7 @@ def rebuild_dedup_index(cursor, entries: list[dict]) -> int:
     return len(entries)
 
 
-def insert_dedup_entry(cursor, entry: dict) -> bool:
+def insert_dedup_entry(cursor: Any, entry: dict) -> bool:
     """插入单条去重索引。"""
     if cursor is None:
         return False
@@ -51,7 +52,7 @@ def insert_dedup_entry(cursor, entry: dict) -> bool:
     return _ok(cursor.rowcount)
 
 
-def load_dedup_index(cursor) -> list[dict]:
+def load_dedup_index(cursor: Any) -> list[dict]:
     """从 DB 加载去重索引（供 DedupIndex 初始化）。"""
     if cursor is None:
         return []

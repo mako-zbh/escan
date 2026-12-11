@@ -1,11 +1,12 @@
 """断点快照（checkpoint_snapshots）数据访问。"""
 
 import json
+from typing import Any
 
 from .common import _ok
 
 
-def upsert_checkpoint(cursor, task_id: str, output_dir: str,
+def upsert_checkpoint(cursor: Any, task_id: str, output_dir: str,
                        scan_type: str, engine: str, state: dict) -> bool:
     """写入或更新扫描断点快照。"""
     if cursor is None:
@@ -22,7 +23,7 @@ def upsert_checkpoint(cursor, task_id: str, output_dir: str,
     return _ok(cursor.rowcount)
 
 
-def load_checkpoint_from_db(cursor, task_id: str) -> dict | None:
+def load_checkpoint_from_db(cursor: Any, task_id: str) -> dict | None:
     """从 DB 加载断点快照。"""
     if cursor is None:
         return None
@@ -35,7 +36,7 @@ def load_checkpoint_from_db(cursor, task_id: str) -> dict | None:
     return None
 
 
-def get_checkpoint_output_dir(cursor, task_id: str) -> str | None:
+def get_checkpoint_output_dir(cursor: Any, task_id: str) -> str | None:
     """读取断点快照记录的输出目录（无快照或无值返回 None）。"""
     if cursor is None:
         return None

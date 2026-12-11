@@ -1,9 +1,11 @@
 """扫描日志（scan_logs）数据访问，含任务级联删除。"""
 
+from typing import Any
+
 from .common import _ok
 
 
-def insert_scan_log(cursor, task_id: str, step: int | None, level: str, message: str) -> bool:
+def insert_scan_log(cursor: Any, task_id: str, step: int | None, level: str, message: str) -> bool:
     """写入一条扫描日志。"""
     if cursor is None:
         return False
@@ -14,7 +16,7 @@ def insert_scan_log(cursor, task_id: str, step: int | None, level: str, message:
     return _ok(cursor.rowcount)
 
 
-def get_scan_logs(cursor, task_id: str, limit: int = 100, offset: int = 0) -> list[dict]:
+def get_scan_logs(cursor: Any, task_id: str, limit: int = 100, offset: int = 0) -> list[dict]:
     """查询扫描日志（最新在前）。"""
     if cursor is None:
         return []
@@ -29,7 +31,7 @@ def get_scan_logs(cursor, task_id: str, limit: int = 100, offset: int = 0) -> li
     )) for row in cursor.fetchall()]
 
 
-def get_scan_logs_since(cursor, task_id: str, since_id: int = 0) -> list[dict]:
+def get_scan_logs_since(cursor: Any, task_id: str, since_id: int = 0) -> list[dict]:
     """查询指定 ID 之后的新日志（用于增量轮询）。"""
     if cursor is None:
         return []
@@ -44,7 +46,7 @@ def get_scan_logs_since(cursor, task_id: str, since_id: int = 0) -> list[dict]:
     )) for row in cursor.fetchall()]
 
 
-def update_task_current_step(cursor, task_id: str, step: int) -> bool:
+def update_task_current_step(cursor: Any, task_id: str, step: int) -> bool:
     """更新扫描任务的当前步骤。"""
     if cursor is None:
         return False
@@ -54,7 +56,7 @@ def update_task_current_step(cursor, task_id: str, step: int) -> bool:
     return _ok(cursor.rowcount)
 
 
-def delete_scan_logs(cursor, task_id: str) -> int:
+def delete_scan_logs(cursor: Any, task_id: str) -> int:
     """删除指定任务的所有扫描日志，返回删除条数。"""
     if cursor is None:
         return 0
@@ -62,7 +64,7 @@ def delete_scan_logs(cursor, task_id: str) -> int:
     return cursor.rowcount
 
 
-def prune_old_scan_logs(cursor, retain_days: int = 30) -> int:
+def prune_old_scan_logs(cursor: Any, retain_days: int = 30) -> int:
     """删除超过 retain_days 天的扫描日志，返回删除条数。
 
     scan_logs 高频写入（每次命中一行），是表膨胀主因。
@@ -77,7 +79,7 @@ def prune_old_scan_logs(cursor, retain_days: int = 30) -> int:
     return cursor.rowcount
 
 
-def delete_scan_task(cursor, task_id: str) -> dict:
+def delete_scan_task(cursor: Any, task_id: str) -> dict:
     """级联删除扫描任务及其所有关联数据。返回各表删除条数。"""
     if cursor is None:
         return {}

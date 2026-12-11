@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ...logging_config import get_logger
 
 logger = get_logger("pipeline.orchestrator")  # 沿用原 logger 名，日志归因不变
@@ -48,7 +50,7 @@ def _match_template_by_filter(yaml_path: str, keywords: list[str]) -> bool:
     return False
 
 
-def _asset_record(asset, engine: str, query_used: str) -> dict:
+def _asset_record(asset: Any, engine: str, query_used: str) -> dict:
     """构造单条资产记录。
 
     asset: FofaAsset 对象（fofa/hunter 统一返回）或 URL 字符串（向后兼容）。

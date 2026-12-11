@@ -1,11 +1,12 @@
 """查询缓存（query_cache）数据访问。"""
 
 import json
+from typing import Any
 
 from .common import _ok
 
 
-def get_cached_assets(cursor, query_hash: str, engine: str) -> list[str] | None:
+def get_cached_assets(cursor: Any, query_hash: str, engine: str) -> list[str] | None:
     """获取未过期的缓存资产。返回 None 表示未命中。"""
     if cursor is None:
         return None
@@ -19,7 +20,7 @@ def get_cached_assets(cursor, query_hash: str, engine: str) -> list[str] | None:
     return None
 
 
-def set_cached_assets(cursor, query_hash: str, query_string: str,
+def set_cached_assets(cursor: Any, query_hash: str, query_string: str,
                        assets: list[str], engine: str,
                        template_id: str | None = None,
                        result_count: int | None = None,
@@ -42,7 +43,7 @@ def set_cached_assets(cursor, query_hash: str, query_string: str,
     return _ok(cursor.rowcount)
 
 
-def clean_expired_cache(cursor) -> int:
+def clean_expired_cache(cursor: Any) -> int:
     """清理过期缓存。"""
     if cursor is None:
         return 0

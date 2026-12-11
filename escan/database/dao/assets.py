@@ -1,11 +1,12 @@
 """发现资产表（discovered_assets）数据访问。"""
 
 import uuid
+from typing import Any
 
 from .common import _asset_row
 
 
-def get_existing_asset_keys(cursor, hosts: list[str]) -> set[tuple[str, str, int]]:
+def get_existing_asset_keys(cursor: Any, hosts: list[str]) -> set[tuple[str, str, int]]:
     """查询指定 hosts 在数据库中已存在的 (scheme, host, port) 组合。
 
     用于跨任务去重：入库前调用，过滤掉已存在的资产。
@@ -21,7 +22,7 @@ def get_existing_asset_keys(cursor, hosts: list[str]) -> set[tuple[str, str, int
     return {(row[0], row[1], row[2]) for row in cursor.fetchall()}
 
 
-def insert_discovered_assets(cursor, task_id: str, template_id: str,
+def insert_discovered_assets(cursor: Any, task_id: str, template_id: str,
                               asset_records: list[dict], engine: str) -> int:
     """批量插入资产，跳过重复，同步写入全局 URL 注册表。"""
     if cursor is None or not asset_records:
@@ -68,7 +69,7 @@ def insert_discovered_assets(cursor, task_id: str, template_id: str,
     return cursor.rowcount
 
 
-def get_assets_by_task(cursor, task_id: str) -> list[dict]:
+def get_assets_by_task(cursor: Any, task_id: str) -> list[dict]:
     if cursor is None:
         return []
     cursor.execute("""

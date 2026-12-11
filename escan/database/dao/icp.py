@@ -2,9 +2,10 @@
 
 import json
 import uuid
+from typing import Any
 
 
-def insert_icp_results(cursor, task_id: str, icp_list: list[dict],
+def insert_icp_results(cursor: Any, task_id: str, icp_list: list[dict],
                         template_id: str | None = None,
                         ip_asset_map: dict[str, str] | None = None) -> int:
     """批量插入 ICP 备案结果。只写入有备案数据（icp_api 或 icp_number）的记录。
@@ -50,7 +51,7 @@ def insert_icp_results(cursor, task_id: str, icp_list: list[dict],
     return cursor.rowcount
 
 
-def insert_icp_enrich_results(cursor, task_id: str, entries: list[dict]) -> int:
+def insert_icp_enrich_results(cursor: Any, task_id: str, entries: list[dict]) -> int:
     """ICP 补全结果入库（同 run 内同 (ip, domain) 覆盖更新）。
 
     entries: [{"ip": str|None, "domain": str|None, "icp_number": str|None,

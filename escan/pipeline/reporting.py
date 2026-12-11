@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from typing import Any
 
 from .. import events
 from ..logging_config import get_logger
@@ -80,7 +81,7 @@ def _enqueue_scan_log(task_id: str, step: int | None, level: str, message: str) 
 
 
 def _log_scan_event(task_id: str | None, step: int | None, level: str,
-                    message: str, cursor=None) -> None:
+                    message: str, cursor: Any = None) -> None:
     """写入扫描日志到数据库并经事件总线推送（web 桥接转发 SSE）。
 
     可在任意后台线程安全调用（通过 lazy import 避免循环依赖）。

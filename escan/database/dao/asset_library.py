@@ -1,9 +1,11 @@
 """资产库（asset_library）数据访问。"""
 
+from typing import Any
+
 from .common import _ASSET_LIB_COLUMNS, _row_to_asset
 
 
-def refresh_asset_library(cursor) -> int:
+def refresh_asset_library(cursor: Any) -> int:
     """全量刷新资产库（服务级资产 host+port+scheme 聚合）。
 
     聚合来源：discovered_assets（URL/标题/指纹/类别/引擎/计数/时间），
@@ -139,7 +141,7 @@ def refresh_asset_library(cursor) -> int:
     return cursor.fetchone()[0]
 
 
-def list_asset_library(cursor, limit: int = 50, offset: int = 0,
+def list_asset_library(cursor: Any, limit: int = 50, offset: int = 0,
                        category: str = "", icp_province: str = "",
                        has_icp: str = "", engine: str = "",
                        vuln_only: bool = False, q: str = "") -> tuple[list[dict], int]:
@@ -192,7 +194,7 @@ def list_asset_library(cursor, limit: int = 50, offset: int = 0,
     return [_row_to_asset(r) for r in cursor.fetchall()], total
 
 
-def get_asset_library_stats(cursor) -> dict:
+def get_asset_library_stats(cursor: Any) -> dict:
     """资产库聚类统计（总量 + 各分类维度分布）。"""
     if cursor is None:
         return {}
@@ -259,7 +261,7 @@ def get_asset_library_stats(cursor) -> dict:
     return stats
 
 
-def list_asset_host_ports(cursor, host: str) -> list[dict]:
+def list_asset_host_ports(cursor: Any, host: str) -> list[dict]:
     """同主机的全部端口资产行（端口概览展开用）。"""
     if cursor is None:
         return []
@@ -271,7 +273,7 @@ def list_asset_host_ports(cursor, host: str) -> list[dict]:
     return [_row_to_asset(r) for r in cursor.fetchall()]
 
 
-def get_asset_library_detail(cursor, host: str, port: int, scheme: str) -> dict | None:
+def get_asset_library_detail(cursor: Any, host: str, port: int, scheme: str) -> dict | None:
     """资产详情画像：基础行 + URL 明细 + 指纹/类别 + ICP + 漏洞命中 + 任务时间线。"""
     if cursor is None:
         return None
@@ -353,7 +355,7 @@ def get_asset_library_detail(cursor, host: str, port: int, scheme: str) -> dict 
     return detail
 
 
-def mark_assets_icp_checked(cursor, hosts: list[str]) -> int:
+def mark_assets_icp_checked(cursor: Any, hosts: list[str]) -> int:
     """标记一批主机「ICP 已查询过」（无论是否查到备案号）。
 
     供 ICP 补全在主机查询完成后调用；下次补全（only_missing）据此过滤。
@@ -367,7 +369,7 @@ def mark_assets_icp_checked(cursor, hosts: list[str]) -> int:
     return cursor.rowcount
 
 
-def list_asset_library_hosts(cursor, only_missing: bool = True,
+def list_asset_library_hosts(cursor: Any, only_missing: bool = True,
                              vuln_only: bool = False, category: str = "",
                              province: str = "", limit: int | None = None,
                              exclude_hosts: set[str] | None = None) -> list[str]:

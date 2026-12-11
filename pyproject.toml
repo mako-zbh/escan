@@ -82,3 +82,18 @@ python_version = "3.11"
 files = ["escan"]
 ignore_missing_imports = true
 # 渐进类型化：先覆盖带标注的函数（未标注函数体不检查，避免一次性扩散）
+
+# P3 第一梯队：新代码域强制函数签名标注（disallow_untyped_defs）
+[[tool.mypy.overrides]]
+module = [
+    "escan.database.dao.*",
+    "escan.pipeline.steps.*",
+    "escan.pipeline.engines",
+    "escan.pipeline.errors",
+    "escan.pipeline.resume",
+    "escan.pipeline.reporting",
+    "escan.pipeline.checkpoint",
+    "escan.pipeline.cache",
+    "escan.events",
+]
+disallow_untyped_defs = true

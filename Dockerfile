@@ -62,5 +62,10 @@ ENV PATH="/home/escan/.local/bin:${PATH}" \
 
 EXPOSE 5050
 
+# 健康检查：python 标准库探活（不依赖镜像内是否安装 curl/wget）
+# 端口与 CMD 固定的 5050 一致
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD ["python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:5050/api/health', timeout=5)"]
+
 ENTRYPOINT ["scripts/docker-entrypoint.sh"]
 CMD ["serve", "--host", "0.0.0.0", "--port", "5050"]

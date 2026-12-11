@@ -9,6 +9,7 @@ handler 异常吞掉记 debug，绝不阻断发布方（扫描线程）。
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 
 from .logging_config import get_logger
 
@@ -20,13 +21,13 @@ _lock = threading.Lock()
 _handlers: dict[str, list] = {}  # topic → [handler(topic, event, data)]
 
 
-def subscribe(topic: str, handler) -> None:
+def subscribe(topic: str, handler: Callable[[str, str, dict], None]) -> None:
     """订阅指定 topic（或 WILDCARD）。handler 签名: (topic, event, data) -> None。"""
     with _lock:
         _handlers.setdefault(topic, []).append(handler)
 
 
-def unsubscribe(topic: str, handler) -> None:
+def unsubscribe(topic: str, handler: Callable[[str, str, dict], None]) -> None:
     """取消订阅（幂等）。"""
     with _lock:
         lst = _handlers.get(topic)

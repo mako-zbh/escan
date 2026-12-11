@@ -92,7 +92,8 @@ def _scan_one_template(
     # 实时命中计数：每命中即累计，并按节奏推 SSE（前 10 条逐条，之后每 50 条一条）
     _hit_counter = {"n": 0}
 
-    def _on_nuclei_hit(line: str, _counter=_hit_counter, _name=name) -> None:
+    def _on_nuclei_hit(line: str, _counter: dict[str, int] = _hit_counter,
+                       _name: str = name) -> None:
         _counter["n"] += 1
         n = _counter["n"]
         if n <= 10 or n % 50 == 0:
@@ -100,7 +101,7 @@ def _scan_one_template(
             tag = f"[{_name}] 命中 #{n}"
             _log_scan_event(task_id, 2, "INFO", f"{tag}: {preview}")
 
-    def _on_nuclei_log(level: str, message: str, _name=name) -> None:
+    def _on_nuclei_log(level: str, message: str, _name: str = name) -> None:
         _log_scan_event(task_id, 2, level.upper(), f"[{_name}] {message}")
 
     try:

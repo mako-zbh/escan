@@ -3,7 +3,7 @@
 from typing import Any
 
 
-def get_db_stats(cursor) -> dict:
+def get_db_stats(cursor: Any) -> dict:
     """获取数据库统计概览。"""
     if cursor is None:
         return {}
@@ -48,7 +48,7 @@ def get_db_stats(cursor) -> dict:
     return stats
 
 
-def get_severity_distribution(cursor) -> dict:
+def get_severity_distribution(cursor: Any) -> dict:
     """漏洞按严重级别分布（severity → 数量）。"""
     if cursor is None:
         return {}

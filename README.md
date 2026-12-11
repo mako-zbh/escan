@@ -385,6 +385,40 @@ global_url_registry ─  URL 注册表
 
 ---
 
+## 🛟 运维
+
+### 数据库备份
+
+`scripts/backup_db.sh` 是 pg_dump 的包装：自动从 `.env.local`（优先）/ `.env` 读取 `DB_*` 连接配置，输出 gzip 压缩的纯 SQL 到 `backups/db-YYYYmmdd-HHMMSS.sql.gz`。
+
+```bash
+# 默认输出 backups/db-<时间戳>.sql.gz
+./scripts/backup_db.sh
+
+# 指定输出路径
+./scripts/backup_db.sh --output /tmp/vulnscan.sql.gz
+```
+
+建议 crontab 每日备份：
+
+```bash
+0 3 * * * cd /path/to/escan && ./scripts/backup_db.sh >> logs/backup.log 2>&1
+```
+
+### 迁移仅前进，无回滚
+
+Schema 迁移（`MIGRATIONS`，见上表）**只向前推进，不提供降级脚本**：删列/改类型类变更无法安全映射回旧结构，强行回滚会丢数据。
+
+- 需要"回滚"时，唯一安全手段是**恢复备份**：
+
+  ```bash
+  gunzip -c backups/db-<时间戳>.sql.gz | psql -h <host> -U <user> <dbname>
+  ```
+
+- 升级 / 执行新迁移前，先跑一次 `./scripts/backup_db.sh`。
+
+---
+
 ## 📁 项目结构
 
 ```

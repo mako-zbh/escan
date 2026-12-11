@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -25,7 +26,7 @@ logger = get_logger("pipeline.orchestrator")  # 沿用原 logger 名，日志归
 
 
 def _process_one_template(
-    filepath: str, cat_dir: Path, engine: str, query_fn, task_id: str | None,
+    filepath: str, cat_dir: Path, engine: str, query_fn: Callable[..., list], task_id: str | None,
     skip_existing: bool, region: str, stop_event: threading.Event | None,
     size: int, filter_kw: list[str],
 ) -> tuple[str, str, list] | None:

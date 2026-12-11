@@ -6,10 +6,13 @@ monkeypatch 缝：批量/单条查询函数在本模块命名空间，
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from .fofa import query_fofa, query_fofa_multiple
 
 
-def resolve_query_fn(engine: str):
+def resolve_query_fn(engine: str) -> Callable[..., list[Any]]:
     """根据引擎名返回对应的批量查询函数。"""
     if engine == "hunter":
         from .hunter import query_hunter_multiple
@@ -17,7 +20,7 @@ def resolve_query_fn(engine: str):
     return query_fofa_multiple
 
 
-def resolve_single_query_fn(engine: str):
+def resolve_single_query_fn(engine: str) -> Callable[..., list[Any]]:
     """根据引擎名返回对应的单条查询函数。"""
     if engine == "hunter":
         from .hunter import query_hunter

@@ -1,11 +1,12 @@
 """模板扫描覆盖（template_scan_coverage）与模板 ICP 统计（template_icp_stats）数据访问。"""
 
 import uuid
+from typing import Any
 
 from .common import _ok
 
 
-def upsert_template_coverage(cursor, task_id: str, template_id: str,
+def upsert_template_coverage(cursor: Any, task_id: str, template_id: str,
                               data: dict) -> bool:
     """写入或更新模板扫描覆盖状态。"""
     if cursor is None:
@@ -34,7 +35,7 @@ def upsert_template_coverage(cursor, task_id: str, template_id: str,
     return _ok(cursor.rowcount)
 
 
-def upsert_template_icp_stats(cursor, task_id: str, template_id: str,
+def upsert_template_icp_stats(cursor: Any, task_id: str, template_id: str,
                                data: dict) -> bool:
     """写入或更新模板 ICP 统计。"""
     if cursor is None:
