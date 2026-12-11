@@ -126,33 +126,37 @@ def insert_host_results(cursor: Any, task_id: str, template_name: str,
 # 从 matched_url 提取 host 的 SQL 表达式（漏洞列表/导出共用）
 _VULN_HOST_EXPR = "(regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]"
 
-# ICP 关联的 EXISTS 子查询（列表/导出共用，避免复制粘贴漂移）
-# 别名统一：外层 hr/ir2，子查询里 hr_sub/ir_sub，互不冲突
+# ICP 关联（全库 host 口径，不再限定同任务）：漏洞 host 按 ip 相等 / 域名相等 /
+# 子域回退（RIGHT 后缀匹配，避开 psycopg2 裸 %）匹配任意任务的 icp_results。
+# 依据：备案是资产属性而非任务属性——补全任务（icp_enrich）写入的备案同样生效，
+# 否则「有备案」筛选项恒为空（同任务口径下实测 18 对命中 0）。
 _VULN_ICP_EXISTS_SQL = f"""EXISTS (
-    SELECT 1 FROM host_results hr_sub
-    JOIN icp_results ir_sub ON ir_sub.task_id = hr_sub.task_id
-        AND (ir_sub.ip_address = hr_sub.host OR ir_sub.domain = hr_sub.host)
-    WHERE hr_sub.template_id = sr.template_id
-      AND hr_sub.task_id = sr.task_id
-      AND hr_sub.host = {_VULN_HOST_EXPR}
+    SELECT 1 FROM icp_results ir_sub
+    WHERE (ir_sub.ip_address = {_VULN_HOST_EXPR}
+           OR ir_sub.domain = {_VULN_HOST_EXPR}
+           OR RIGHT({_VULN_HOST_EXPR}, LENGTH(ir_sub.domain) + 1) = '.' || ir_sub.domain)
       AND (ir_sub.icp_number IS NOT NULL OR ir_sub.icp_api IS NOT NULL)
 )"""
 
 _VULN_ICP_NOT_EXISTS_SQL = _VULN_ICP_EXISTS_SQL.replace("EXISTS (", "NOT EXISTS (", 1)
 
 # 主查询的 ICP 关联 LATERAL 子查询（漏洞列表/导出的 SELECT 列表共用）
-_VULN_ICP_LATERAL = """LEFT JOIN LATERAL (
+# 口径与 EXISTS 一致（全库 host 匹配）；优先级与 asset_library 的 icp_dedup 一致：
+# 有备案号 > 有主体名，域名更具体（更长）> 更新
+_VULN_ICP_LATERAL = f"""LEFT JOIN LATERAL (
     SELECT ir2.domain AS icp_domain,
            ir2.icp_number,
            ir2.icp_api ->> 'company_name' AS icp_company
-    FROM host_results hr
-    JOIN icp_results ir2
-        ON ir2.task_id = hr.task_id
-        AND (ir2.ip_address = hr.host OR ir2.domain = hr.host)
-    WHERE hr.template_id = sr.template_id
-      AND hr.task_id = sr.task_id
-      AND hr.host = (regexp_match(sr.matched_url, '^https?://([^/:]+)'))[1]
+    FROM icp_results ir2
+    WHERE (ir2.ip_address = {_VULN_HOST_EXPR}
+           OR ir2.domain = {_VULN_HOST_EXPR}
+           OR RIGHT({_VULN_HOST_EXPR}, LENGTH(ir2.domain) + 1) = '.' || ir2.domain)
       AND (ir2.icp_number IS NOT NULL OR ir2.icp_api IS NOT NULL)
+    ORDER BY (ir2.icp_number IS NULL) ASC,
+             (ir2.icp_api ->> 'company_name' IS NULL
+              OR ir2.icp_api ->> 'company_name' = '') ASC,
+             LENGTH(ir2.domain) DESC NULLS LAST,
+             ir2.queried_at DESC
     LIMIT 1
 ) ir ON true"""
 

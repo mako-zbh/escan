@@ -3,7 +3,7 @@
 测试 routes.py 中抽取的 _build_vuln_where 函数，覆盖：
 - 各种过滤组合（severity / search / has_icp）
 - 参数化正确性（防 SQL 注入）
-- EXISTS/NOT EXISTS 别名一致性（hr_sub/ir_sub，无 hr3/hr2 残留）
+- EXISTS/NOT EXISTS 别名一致性（ir_sub，全库 host 口径，无 hr3/hr2 残留）
 
 routes.py 依赖 psycopg2，通过 sys.modules stub 避免安装。
 """
@@ -100,10 +100,13 @@ class TestAliasConsistency:
             assert "ir3" not in clause, f"has_icp={has_icp}: 残留 ir3"
 
     def test_uses_unified_aliases(self):
-        """应使用 hr_sub/ir_sub 统一别名"""
+        """应使用 ir_sub 统一别名（全库 host 口径，EXISTS 只查 icp_results）"""
         clause, _ = _build_vuln_where("", "", "1")
-        assert "hr_sub" in clause
         assert "ir_sub" in clause
+        assert "icp_results" in clause
+        # 全库口径：不再限定同任务（旧口径下「有备案」恒为空）
+        assert "hr_sub" not in clause
+        assert "task_id = sr.task_id" not in clause
 
     def test_exists_and_not_exists_same_body(self):
         """EXISTS 和 NOT EXISTS 除前缀外应完全相同"""
