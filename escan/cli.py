@@ -181,7 +181,7 @@ def cmd_pipeline_categorized(args):
     )
     setup_logging("escan")
     poc = args.poc or POC_DIR
-    engine = getattr(args, "engine", "fofa")
+    engine = getattr(args, "engine", "hunter")
     step = getattr(args, "step", None)
     out_dir_str = getattr(args, "dir", None)
     do_resume = getattr(args, "resume", False)
@@ -277,7 +277,7 @@ def cmd_pipeline_categorized_incremental(args):
     from .pipeline.orchestrator import run_categorized_incremental
     setup_logging("escan")
     poc = args.poc or POC_DIR
-    engine = getattr(args, "engine", "fofa")
+    engine = getattr(args, "engine", "hunter")
     do_resume = getattr(args, "resume", False)
 
     if do_resume:
@@ -506,13 +506,13 @@ def main():
     search_parser = pipe_sub.add_parser("search", help="单条资产查询")
     search_parser.add_argument("query", help="查询语句")
     search_parser.add_argument("-s", "--size", type=int, default=100, help="返回数量")
-    search_parser.add_argument("--engine", choices=["fofa", "hunter"], default="fofa", help=engine_help)
+    search_parser.add_argument("--engine", choices=["fofa", "hunter"], default="hunter", help=engine_help)
     search_parser.add_argument("--region", default="", help="地域筛选，如 CN/北京/Shanghai，留空查全部")
     search_parser.set_defaults(func=cmd_pipeline_search)
 
     cat_parser = pipe_sub.add_parser("categorized", help="分类扫描（每模板独立查询+扫描）")
     cat_parser.add_argument("poc", nargs="?", help="POC 模板目录（默认 nuclei-poc/）")
-    cat_parser.add_argument("--engine", choices=["fofa", "hunter"], default="fofa", help=engine_help)
+    cat_parser.add_argument("--engine", choices=["fofa", "hunter"], default="hunter", help=engine_help)
     cat_parser.add_argument("--region", default="", help="地域筛选，如 CN/北京/Shanghai，留空查全部")
     cat_parser.add_argument("--step", type=str,
                             help="步骤编号（单个/逗号/范围，如 3,4 或 3-4）"
@@ -526,7 +526,7 @@ def main():
         "categorized-incremental", help="增量分类扫描（跳过缓存）"
     )
     cat_incr_parser.add_argument("poc", nargs="?", help="POC 模板目录（默认 nuclei-poc/）")
-    cat_incr_parser.add_argument("--engine", choices=["fofa", "hunter"], default="fofa", help=engine_help)
+    cat_incr_parser.add_argument("--engine", choices=["fofa", "hunter"], default="hunter", help=engine_help)
     cat_incr_parser.add_argument("--region", default="", help="地域筛选，如 CN/北京/Shanghai，留空查全部")
     cat_incr_parser.add_argument("--filter", default="", help="只处理匹配关键词的模板（逗号分隔，匹配 FOFA 查询或模板字段）")
     cat_incr_parser.add_argument("--resume", action="store_true", help="从最新输出目录自动恢复中断的增量扫描")

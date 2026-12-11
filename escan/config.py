@@ -201,7 +201,7 @@ DB_PASSWORD = _env("DB_PASSWORD", "")
 # --- 运行参数 ---
 LOG_LEVEL = _env("LOG_LEVEL", "INFO")
 AGENT_CONCURRENCY = getint("AGENT_CONCURRENCY", "3")
-SEARCH_ENGINE = _env("SEARCH_ENGINE", "fofa")
+SEARCH_ENGINE = _env("SEARCH_ENGINE", "hunter")
 # Web 监听地址：默认仅本机。ADMIN_PASSWORD 未设置时请勿改为 0.0.0.0
 #（任何网络可达者都能完全管理服务）；Docker 容器内由 entrypoint 固定为 0.0.0.0。
 HOST = _env("HOST", "127.0.0.1")

@@ -6,24 +6,52 @@
 """
 
 import base64
+import random
 import re
+import threading
 import time
 
 import requests
 
 from .. import config
-from ..config import (
-    HUNTER_API,
-    HUNTER_DELAY,
-    HUNTER_PROXY_API,
-    HUNTER_RETRY_DELAY,
-)
+from ..config import HUNTER_API, HUNTER_PROXY_API
 from ..logging_config import get_logger
 from ..utils.proxy import get_proxy, proxy_guard
 from ..utils.retry import retry
 from .fofa import FofaAsset, _parse_url_parts
 
 logger = get_logger("pipeline.hunter")
+
+# HTTP 连接复用（与 fofa._SESSION 同型；官方 API 与代理接口共用）
+_SESSION = requests.Session()
+
+# ---------------------------------------------------------------------------
+# 查询节流：进程内全局最小间隔 + 随机抖动（与 fofa._throttle_fofa 同型）。
+# Hunter 官方 API 配额按 key 计费、代理接口有动态频控；step1 跨模板并行时
+# 若无全局间隔，多路并发只会换来 429 重试风暴。运行时读取，热重载生效。
+# ---------------------------------------------------------------------------
+_rate_lock = threading.Lock()
+_last_query_ts = 0.0
+
+
+def _throttle_hunter() -> None:
+    """查询前节流：保证相邻查询最小间隔（HUNTER_DELAY，默认 3.0s）+ 抖动。
+
+    - 首个查询不等待；
+    - 间隔 = max(0, HUNTER_DELAY - 距上次查询时长) + uniform(0, HUNTER_DELAY*0.6)
+    - HUNTER_DELAY <= 0 时完全禁用。
+    """
+    delay = config.getfloat("HUNTER_DELAY", "3.0")
+    if delay <= 0:
+        return
+    global _last_query_ts
+    with _rate_lock:
+        now = time.monotonic()
+        wait = delay - (now - _last_query_ts)
+        _last_query_ts = now + max(wait, 0.0)
+    if wait > 0:
+        jitter = random.uniform(0, delay * 0.6)
+        time.sleep(wait + jitter)
 
 # FOFA → Hunter 字段名映射
 _FIELD_MAP = {
@@ -109,8 +137,6 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
     """通过 Hunter 官方 API 查询，使用 API key 认证。"""
     if size is None:
         size = config.getint("HUNTER_SIZE", "100")
-    if size is None:
-        size = config.getint("HUNTER_SIZE", "100")
     hunter_query = translate_fofa_to_hunter(query)
 
     if not hunter_query:
@@ -128,7 +154,7 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
     while len(seen) < size:
         # 翻页间隔
         if page > 1:
-            time.sleep(HUNTER_DELAY)
+            time.sleep(config.getfloat("HUNTER_DELAY", "3.0"))
 
         params = {
             "api-key": config.get("HUNTER_API_KEY"),
@@ -145,12 +171,12 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
             proxies = get_proxy(config.getbool("PROXY_ENABLED_HUNTER"))
             try:
                 with proxy_guard(proxies):
-                    resp = requests.get(HUNTER_API, params=params, timeout=30,
+                    resp = _SESSION.get(HUNTER_API, params=params, timeout=30,
                                         proxies=proxies)
                 resp.raise_for_status()
                 data = resp.json()
                 if data.get("code") == 429:
-                    wait = HUNTER_RETRY_DELAY * (2 ** attempt)
+                    wait = config.getfloat("HUNTER_RETRY_DELAY", "10.0") * (2 ** attempt)
                     logger.warning("Hunter 429 限流，等待 %.0fs 后重试 (%d/%d)", wait, attempt + 1, max_retries)
                     time.sleep(wait)
                     continue
@@ -161,7 +187,7 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
                 break  # 成功
             except requests.HTTPError as e:
                 if e.response is not None and e.response.status_code == 429:
-                    wait = HUNTER_RETRY_DELAY * (2 ** attempt)
+                    wait = config.getfloat("HUNTER_RETRY_DELAY", "10.0") * (2 ** attempt)
                     logger.warning("Hunter HTTP 429 限流，等待 %.0fs 后重试 (%d/%d)", wait, attempt + 1, max_retries)
                     time.sleep(wait)
                     continue
@@ -213,8 +239,6 @@ def _query_proxy(query: str, size: int | None = None) -> list[FofaAsset]:
     """通过代理接口查询 Hunter，使用 Cookie 认证。"""
     if size is None:
         size = config.getint("HUNTER_SIZE", "100")
-    if size is None:
-        size = config.getint("HUNTER_SIZE", "100")
     from urllib.parse import urlencode
 
     hunter_query = translate_fofa_to_hunter(query)
@@ -239,7 +263,7 @@ def _query_proxy(query: str, size: int | None = None) -> list[FofaAsset]:
     max_rate_limit_retries = 3
     for rate_attempt in range(max_rate_limit_retries + 1):
         with proxy_guard(proxies):
-            resp = requests.post(
+            resp = _SESSION.post(
                 HUNTER_PROXY_API,
                 data=body,
                 headers=headers,
@@ -317,6 +341,7 @@ def query_hunter(query: str, size: int | None = None,
     try:
         if config.getbool("HUNTER_ICP_ONLY", "1"):
             query = f'({query}) && icp.number="*"'
+        _throttle_hunter()
         if _use_official_api():
             return _query_official(query, size)
         return _query_proxy(query, size)
@@ -335,7 +360,7 @@ def query_hunter_multiple(queries: list[str], size: int | None = None,
     seen: dict[tuple, FofaAsset] = {}
     for i, query in enumerate(queries):
         if i > 0:
-            time.sleep(HUNTER_DELAY)
+            time.sleep(config.getfloat("HUNTER_DELAY", "3.0"))
         try:
             assets = query_hunter(query, size, label=label)
             logger.info("Hunter 查询: %s... → %d 条", query[:60], len(assets))

@@ -36,7 +36,7 @@ type Engine = 'fofa' | 'hunter';
 export default function Scan() {
   const { showToast } = useToast();
   const [scanType, setScanType] = useState<ScanType>('categorized');
-  const [engine, setEngine] = useState<Engine>('fofa');
+  const [engine, setEngine] = useState<Engine>('hunter');
   const [poc, setPoc] = useState('');
   const [region, setRegion] = useState('');
   const [assetSize, setAssetSize] = useState('100');

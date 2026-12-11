@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 class ScanTriggerRequest(BaseModel):
     type: str = Field(default="categorized", description="Scan type: categorized / categorized-incremental")
-    engine: str = Field(default="fofa", pattern=r"^(fofa|hunter)$")
+    engine: str = Field(default="hunter", pattern=r"^(fofa|hunter)$")
     poc: str | None = None
     region: str = ""
     size: int = Field(default=100, ge=1, le=10000, description="每模板资产数")
