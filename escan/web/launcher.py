@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -65,18 +66,30 @@ def launch():
     # 前端 — Vite dev server
     node_modules_dir = _FRONTEND_DIR / "node_modules"
     if node_modules_dir.is_dir():
-        try:
-            fe = subprocess.Popen(
-                ["npm", "run", "dev"],
-                cwd=str(_FRONTEND_DIR),
-                stdout=sys.stdout, stderr=sys.stderr,
-                env=env,
+        node_bin = shutil.which("node")
+        npm_bin = shutil.which("npm")
+        if not (node_bin and npm_bin):
+            # npm 是 #!/usr/bin/env node 脚本：PATH 有 npm 而无 node 时，
+            # 启动只会得到 "env: node: No such file or directory" (code=127)，提前拦截
+            has_dist = (_FRONTEND_DIR / "dist").is_dir()
+            logger.warning(
+                "PATH 中 node/npm 不完整（node=%s, npm=%s），跳过 Vite 开发服务器%s",
+                node_bin or "未找到", npm_bin or "未找到",
+                "，使用单端口模式（frontend/dist 已构建）" if has_dist else "，且 frontend/dist 未构建",
             )
-            procs["frontend"] = fe
-        except FileNotFoundError:
-            logger.warning("npm 命令未找到，前端 Vite 开发服务器无法启动")
-        except Exception as e:
-            logger.warning("前端 Vite 开发服务器启动失败: %s", e)
+        else:
+            try:
+                fe = subprocess.Popen(
+                    ["npm", "run", "dev"],
+                    cwd=str(_FRONTEND_DIR),
+                    stdout=sys.stdout, stderr=sys.stderr,
+                    env=env,
+                )
+                procs["frontend"] = fe
+            except FileNotFoundError:
+                logger.warning("npm 命令未找到，前端 Vite 开发服务器无法启动")
+            except Exception as e:
+                logger.warning("前端 Vite 开发服务器启动失败: %s", e)
     elif not (_FRONTEND_DIR / "dist").is_dir():
         # node_modules 和 dist 都不存在 — 前端完全不可用
         logger.warning(
@@ -97,15 +110,25 @@ def launch():
     if has_fe:
         print("  Vite Dev:  http://localhost:5173  （热更新开发服务器）")
     print()
-    # 监控子进程
+    # 监控子进程：后端退出 → 全部关闭；Vite 退出 → 降级为单端口模式继续服务
     while procs and not shutdown:
         for name in list(procs):
             p = procs[name]
             rc = p.poll()
-            if rc is not None:
+            if rc is None:
+                continue
+            if name == "frontend":
+                del procs[name]
+                print(f"\n[frontend] 已退出 (code={rc})")
+                if (_FRONTEND_DIR / "dist").is_dir():
+                    print("  → 已降级为单端口模式，继续访问 http://localhost:5050")
+                    print("    （如需热更新开发，请修复 node 环境后重启）")
+                else:
+                    print("  → 前端不可用（frontend/dist 未构建）；后端 API 继续运行于 http://localhost:5050")
+            else:
                 if not shutdown:
                     if rc != 0:
                         print(f"\n[{name}] 异常退出 (code={rc})，正在关闭...")
                     _shutdown()
-                break
+            break
         time.sleep(0.5)

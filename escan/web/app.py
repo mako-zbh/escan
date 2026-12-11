@@ -95,10 +95,30 @@ def _maintenance_loop(stop_event: threading.Event) -> None:
             logger.warning("后台数据治理异常: %s", e, exc_info=True)
 
 
+def _register_events_bridge() -> None:
+    """订阅进程内事件总线并转发到 SSE（pipeline → events → web 单向解耦）。
+
+    pipeline 只发布事件（escan/events），本桥是唯一把事件接入 sse_manager 的地方。
+    publish_sync 在无订阅者时为 no-op，重复注册也只是幂等多一跳转发，
+    lifespan 单次调用保证只注册一次。
+    """
+    from .. import events
+    from .sse import sse_manager
+
+    def _forward(topic: str, event: str, data: dict) -> None:
+        sse_manager.publish_sync(topic, event, data)
+
+    events.subscribe(events.WILDCARD, _forward)
+    logger.info("事件总线 → SSE 桥接已注册")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期：启动时迁移 DB + 清理僵死任务 + 启动后台数据治理。"""
     global _maintenance_stop, _maintenance_thread
+
+    # 事件总线桥接（订阅必须在任何扫描任务启动前完成）
+    _register_events_bridge()
 
     # 启动任务（DB 迁移、数据治理）放到后台线程执行，不阻塞 HTTP 请求
     threading.Thread(

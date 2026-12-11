@@ -15,8 +15,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from escan.pipeline import engines as orch_engines
 from escan.pipeline import orchestrator as orch
+from escan.pipeline import resume as orch_resume
+from escan.pipeline.engines import build_region_clause, resolve_query_fn, resolve_single_query_fn
 from escan.pipeline.orchestrator import StopScanException
+from escan.pipeline.steps import common as steps_common
+from escan.pipeline.steps import step1, step2
 from tests.fakes import FakeCursor, make_yaml
 
 # ---------------------------------------------------------------------------
@@ -25,40 +30,40 @@ from tests.fakes import FakeCursor, make_yaml
 
 class TestPureFunctions:
     def test_region_us_becomes_country_clause(self):
-        assert orch._build_region_clause("US") == 'country="US"'
+        assert build_region_clause("US") == 'country="US"'
 
     def test_region_cn_3letter_country(self):
-        assert orch._build_region_clause("USA") == 'country="USA"'
+        assert build_region_clause("USA") == 'country="USA"'
 
     def test_region_chinese_becomes_region_clause(self):
-        assert orch._build_region_clause("广东") == 'region="广东"'
+        assert build_region_clause("广东") == 'region="广东"'
 
     def test_region_empty(self):
-        assert orch._build_region_clause("") == ""
-        assert orch._build_region_clause(None) == ""
+        assert build_region_clause("") == ""
+        assert build_region_clause(None) == ""
 
     def test_resolve_query_fn_default_fofa(self, monkeypatch):
         sentinel = object()
-        monkeypatch.setattr(orch, "query_fofa_multiple", sentinel)
-        assert orch._resolve_query_fn("fofa") is sentinel
-        assert orch._resolve_query_fn("anything-else") is sentinel
+        monkeypatch.setattr(orch_engines, "query_fofa_multiple", sentinel)
+        assert resolve_query_fn("fofa") is sentinel
+        assert resolve_query_fn("anything-else") is sentinel
 
     def test_resolve_query_fn_hunter(self, monkeypatch):
         from escan.pipeline import hunter
 
         sentinel = object()
         monkeypatch.setattr(hunter, "query_hunter_multiple", sentinel)
-        assert orch._resolve_query_fn("hunter") is sentinel
+        assert resolve_query_fn("hunter") is sentinel
 
     def test_resolve_single_query_fn(self, monkeypatch):
         from escan.pipeline import hunter
 
         f_sentinel, h_sentinel = object(), object()
-        # fofa 路径返回 orchestrator 模块全局；hunter 路径是 lazy import 读 hunter 模块属性
-        monkeypatch.setattr(orch, "query_fofa", f_sentinel)
+        # fofa 路径返回 engines 模块全局；hunter 路径是 lazy import 读 hunter 模块属性
+        monkeypatch.setattr(orch_engines, "query_fofa", f_sentinel)
         monkeypatch.setattr(hunter, "query_hunter", h_sentinel)
-        assert orch._resolve_single_query_fn("fofa") is f_sentinel
-        assert orch._resolve_single_query_fn("hunter") is h_sentinel
+        assert resolve_single_query_fn("fofa") is f_sentinel
+        assert resolve_single_query_fn("hunter") is h_sentinel
 
     def test_check_stop_none_is_noop(self):
         orch._check_stop(None)  # 不应抛出
@@ -80,7 +85,7 @@ class TestPureFunctions:
 class TestTemplateFilter:
     def test_empty_keywords_pass_all(self, tmp_path):
         p = make_yaml(tmp_path, "tpl-1")
-        assert orch._match_template_by_filter(p, []) is True
+        assert steps_common._match_template_by_filter(p, []) is True
 
     def test_fofa_store_hit(self, tmp_path, monkeypatch):
         from escan.utils import fofa_store
@@ -88,22 +93,22 @@ class TestTemplateFilter:
         p = make_yaml(tmp_path, "tpl-1")
         monkeypatch.setattr(fofa_store, "get_fofa_by_template_id",
                             lambda tid: 'app="nginx"')
-        assert orch._match_template_by_filter(p, ["nginx"]) is True
-        assert orch._match_template_by_filter(p, ["apache"]) is False
+        assert steps_common._match_template_by_filter(p, ["nginx"]) is True
+        assert steps_common._match_template_by_filter(p, ["apache"]) is False
 
     def test_yaml_fallback_id_hit(self, tmp_path, monkeypatch):
         from escan.utils import fofa_store
 
         monkeypatch.setattr(fofa_store, "get_fofa_by_template_id", lambda tid: None)
         p = make_yaml(tmp_path, "tpl-nginx")
-        assert orch._match_template_by_filter(p, ["nginx"]) is True
-        assert orch._match_template_by_filter(p, ["zzz"]) is False
+        assert steps_common._match_template_by_filter(p, ["nginx"]) is True
+        assert steps_common._match_template_by_filter(p, ["zzz"]) is False
 
     def test_garbage_yaml_not_matched(self, tmp_path):
         """可解码但无 id/name/tags 的内容 → Layer2 无命中返回 False。"""
         p = tmp_path / "garbage.yaml"
         p.write_text("\x00\x01 binary junk\n", encoding="utf-8")
-        assert orch._match_template_by_filter(str(p), ["x"]) is False
+        assert steps_common._match_template_by_filter(str(p), ["x"]) is False
 
 
 # ---------------------------------------------------------------------------
@@ -163,7 +168,7 @@ class TestResolveResumeOrNew:
         from escan.pipeline import checkpoint
 
         out = tmp_path / "out"
-        monkeypatch.setattr(orch, "timestamp_dir", lambda base: out)
+        monkeypatch.setattr(orch_resume, "timestamp_dir", lambda base: out)
         monkeypatch.setattr(dao, "create_scan_task",
                             lambda cur, t, e, d: "new-task")
         captured = {}
@@ -244,7 +249,7 @@ def _patch_step1_query(monkeypatch, urls, fail=False):
             raise RuntimeError("fofa down")
         return list(urls)
 
-    monkeypatch.setattr(orch, "query_fofa_multiple", fake_query)
+    monkeypatch.setattr(orch_engines, "query_fofa_multiple", fake_query)
     return calls
 
 
@@ -255,7 +260,7 @@ class TestStep1:
         make_yaml(poc, "tpl-a")
         out = tmp_path / "out"
 
-        monkeypatch.setattr(orch, "extract_tags_from_yaml",
+        monkeypatch.setattr(step1, "extract_tags_from_yaml",
                             lambda p: 'app="test"')
         calls = _patch_step1_query(monkeypatch,
                                    ["http://a.com", "http://b.com"])
@@ -276,7 +281,7 @@ class TestStep1:
         poc.mkdir()
         make_yaml(poc, "tpl-a")
         out = tmp_path / "out"
-        monkeypatch.setattr(orch, "extract_tags_from_yaml", lambda p: "q=1")
+        monkeypatch.setattr(step1, "extract_tags_from_yaml", lambda p: "q=1")
         _patch_step1_query(monkeypatch, ["http://a.com"])
         _no_db(monkeypatch)
 
@@ -288,7 +293,7 @@ class TestStep1:
         poc.mkdir()
         make_yaml(poc, "tpl-a")
         out = tmp_path / "out"
-        monkeypatch.setattr(orch, "extract_tags_from_yaml", lambda p: "q=1")
+        monkeypatch.setattr(step1, "extract_tags_from_yaml", lambda p: "q=1")
         _patch_step1_query(monkeypatch, [], fail=True)
         _no_db(monkeypatch)
 
@@ -309,7 +314,7 @@ class TestStep1:
         poc.mkdir()
         make_yaml(poc, "tpl-a")
         out = tmp_path / "out"
-        monkeypatch.setattr(orch, "extract_tags_from_yaml", lambda p: None)
+        monkeypatch.setattr(step1, "extract_tags_from_yaml", lambda p: None)
         calls = _patch_step1_query(monkeypatch, ["http://a.com"])
 
         total = orch.run_categorized_step1(str(poc), out)
@@ -321,7 +326,7 @@ class TestStep1:
         poc.mkdir()
         make_yaml(poc, "tpl-a")
         out = tmp_path / "out"
-        monkeypatch.setattr(orch, "extract_tags_from_yaml", lambda p: 'app="x"')
+        monkeypatch.setattr(step1, "extract_tags_from_yaml", lambda p: 'app="x"')
         calls = _patch_step1_query(monkeypatch, ["http://a.com"])
         _no_db(monkeypatch)
 
@@ -333,7 +338,7 @@ class TestStep1:
         poc.mkdir()
         make_yaml(poc, "tpl-a")
         out = tmp_path / "out"
-        monkeypatch.setattr(orch, "extract_tags_from_yaml", lambda p: "q=1")
+        monkeypatch.setattr(step1, "extract_tags_from_yaml", lambda p: "q=1")
         calls = _patch_step1_query(monkeypatch, ["http://a.com"])
         ev = threading.Event()
         ev.set()
@@ -350,7 +355,7 @@ class TestStep1:
         cat = out / "categorized"
         cat.mkdir(parents=True)
         (cat / "tpl-a_assets.txt").write_text("http://old.com\n", encoding="utf-8")
-        monkeypatch.setattr(orch, "extract_tags_from_yaml", lambda p: "q=1")
+        monkeypatch.setattr(step1, "extract_tags_from_yaml", lambda p: "q=1")
         calls = _patch_step1_query(monkeypatch, ["http://new.com"])
 
         total = orch.run_categorized_step1(str(poc), out, skip_existing=True)
@@ -389,7 +394,7 @@ class TestStep2:
                         on_hit(ln)
             return rc
 
-        monkeypatch.setattr(orch, "nuclei_scan_fn", fake_scan)
+        monkeypatch.setattr(step2, "nuclei_scan_fn", fake_scan)
         return calls
 
     def test_happy_path_merges_results(self, tmp_path, monkeypatch):
@@ -440,7 +445,7 @@ class TestStep2:
             Path(result_file).write_text("partial\n", encoding="utf-8")
             return 130  # 被停止的退出码
 
-        monkeypatch.setattr(orch, "nuclei_scan_fn", fake_scan)
+        monkeypatch.setattr(step2, "nuclei_scan_fn", fake_scan)
         _no_db(monkeypatch)
 
         with pytest.raises(StopScanException):

@@ -82,24 +82,9 @@ def _note_success() -> None:
 
 
 def _log_event(task_id: str | None, level: str, message: str) -> None:
-    """写入任务日志并推 SSE（失败静默）。"""
-    try:
-        from ..database.connection import get_cursor
-        from ..database.dao import insert_scan_log
-        if task_id:
-            with get_cursor() as cur:
-                if cur is not None:
-                    insert_scan_log(cur, task_id, None, level, message)
-    except Exception:
-        pass
-    try:
-        from ..web.sse import sse_manager
-        sse_manager.publish_sync(f"{task_id}:logs", "log", {
-            "id": None, "step": None, "level": level,
-            "message": message, "created_at": None,
-        })
-    except Exception:
-        pass
+    """写入任务日志并推 SSE（复用 reporting：批量落库 + 事件总线，pipeline 不 import web）。"""
+    from .reporting import _log_scan_event
+    _log_scan_event(task_id, None, level, message)
 
 
 def _checkpoint_path(task_id: str | None) -> Path:
