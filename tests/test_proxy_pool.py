@@ -33,7 +33,6 @@ def test_failure_cooldown_and_recovery():
     p1 = pool.get_proxy()
     pool.mark_failure(p1)
     assert pool.status()["in_cooldown"] == 0          # 1 次未达阈值
-    p_again = pool.get_proxy()
     # p1 失败 1 次后仍在池中轮询；第二次轮到 p1 时再失败 → 冷却
     for _ in range(4):
         cur = pool.get_proxy()
