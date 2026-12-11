@@ -212,7 +212,19 @@ context: 三个并行调研 agent 的完整发现：性能与规模 / 代码可�
 | 备份 | ✅ | scripts/backup_db.sh + README「数据备份」节（手动/cron/恢复一行命令） |
 | 文档 | ✅ | README：HUNTER_DELAY/HUNTER_RETRY_DELAY/DATA_RETENTION_DAYS 行 + SEARCH_ENGINE 默认 hunter |
 | N-3 | 部分留置 | `model_data/*.onnx` 确认死重（源码无 onnxruntime import）暂不删；重依赖不挪 optional extra（会破坏 `uv sync` 契约，收益不足）——如需镜像瘦身再议 |
-| P-M1 / N-2 | ⏳ 待部署 | st 启用 DATA_RETENTION_DAYS（建议 90）+ 漏洞查询 EXPLAIN 基线 + 备份 cron 安装 |
+| P-M1 / N-2 | ✅ 部署完成 | st 已启用 DATA_RETENTION_DAYS=90（.env.local，compose 挂载注入）；EXPLAIN 基线已采集（见下）；备份脚本已实测（cron 行待用户确认安装） |
+
+### N-2 EXPLAIN 基线（2026-12-11，st 生产）
+
+表规模：scan_results=28 / poc_templates=989 / icp_results=2。
+
+- 计数查询（DISTINCT 主域×漏洞×备案号）：**6.3ms**，91 buffers 全命中
+- 分页分组查询：**5.2ms**，14 组
+- 计划形态：`Seq Scan scan_results → Hash Join poc_templates(989 全量) → Nested Loop Left Join`
+  其中 **LATERAL 对 icp_results 每行顺序扫描（loops=28）** + 每行多次 `regexp_match` 提 host/主域。
+
+**触发阈值（满足其一即启动 N-2 物化改造）**：scan_results > 10 万行，或列表接口 p95 > 500ms。
+物化方向（审计 N-2 原案）：ICP 关联映射表增量刷新（复用 asset_library 模式）+ root_domain 写入时落列。
 
 测试新增：test_stats_cache.py（4 用例）、cache DB 路径跳过文件用例、step4 JSONL 读取用例；test_pipeline_parallel / test_orchestrator 断言迁移到 JSONL。test_security_fixes 的 txt 夹具成为旧格式回退路径的活测试。
 
