@@ -88,6 +88,7 @@ class FofaAsset:
     port: int = 80            # 端口号（构造时已归一化，始终为 int）
     title: str | None = None  # 页面标题
     fid: str | None = None   # FOFA 指纹 ID
+    icp: str | None = None   # ICP 备案号（官方 API fields 带 icp 时才有）
     scheme: str = "http"
     query_used: str = ""
 
@@ -306,7 +307,7 @@ def _parse_results(data: dict) -> list[FofaAsset]:
 
         [["host", "ip", "title", "port", ...], ...]
 
-    fields 请求为 "host,ip,port,title,fid"，对应 row[0..4]。
+    fields 请求为 "host,ip,port,title,icp"，对应 row[0..4]。
     """
     seen: dict[tuple, FofaAsset] = {}
     for row in data.get("results", []):
@@ -320,7 +321,7 @@ def _parse_results(data: dict) -> list[FofaAsset]:
         except (ValueError, TypeError):
             fofa_port = None
         title = row[3] if len(row) > 3 else None
-        fid = row[4] if len(row) > 4 else None
+        icp = (row[4] or "").strip() if len(row) > 4 else None
 
         if not raw_host.startswith(("http://", "https://")):
             raw_host = f"http://{raw_host}"
@@ -335,7 +336,7 @@ def _parse_results(data: dict) -> list[FofaAsset]:
 
         asset = FofaAsset(
             url=url, host=hostname, ip=ip, port=port,
-            title=title, fid=fid, scheme=scheme,
+            title=title, icp=icp or None, scheme=scheme,
         )
         key = asset.dedup_key
         if key not in seen:
@@ -504,7 +505,7 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
         "key": config.get("FOFA_KEY"),
         "qbase64": qbase64,
         "size": size,
-        "fields": "host,ip,port,title",
+        "fields": "host,ip,port,title,icp",
     }
 
     proxies = get_proxy(config.getbool("PROXY_ENABLED_FOFA"))
@@ -637,10 +638,31 @@ def _query_proxy(query: str, size: int | None = None) -> list[FofaAsset]:
 
 
 # 代理服务存在间歇性空响应/断连，重试次数与退避适当放宽
+def _apply_icp_filter(assets: list[FofaAsset], *, official: bool) -> list[FofaAsset]:
+    """FOFA_ICP_ONLY：仅保留返回了备案号（icp 字段非空）的资产。
+
+    仅官方 API 返回 icp 字段，可精确过滤；代理接口（HTML/JSON 表格）
+    不提供备案信息，无法判断 —— 提示走官方 API，原样返回不丢弃。
+    """
+    if not config.getbool("FOFA_ICP_ONLY", "1"):
+        return assets
+    if not official:
+        logger.warning(
+            "FOFA_ICP_ONLY 开启但当前走代理接口（不返回备案字段），无法过滤；"
+            "建议配置 FOFA_KEY 走官方 API"
+        )
+        return assets
+    kept = [a for a in assets if (a.icp or "").strip()]
+    if len(kept) != len(assets):
+        logger.info("FOFA 有备案筛选: %d → %d 条", len(assets), len(kept))
+    return kept
+
+
 @retry(max_retries=3, base_delay=3.0)
 def query_fofa(query: str, size: int | None = None, label: str = "") -> list[FofaAsset]:
     """查询 FOFA 资产，返回去重后的 FofaAsset 列表。
     自动选择模式：FOFA_KEY 存在 → 官方 API，否则 → 代理接口。
+    FOFA_ICP_ONLY 开启时仅保留有 ICP 备案的资产（仅官方 API 路径生效）。
     label: 可选模板名，错误日志附带。
     """
     if size is None:
@@ -648,11 +670,11 @@ def query_fofa(query: str, size: int | None = None, label: str = "") -> list[Fof
     _throttle_fofa()  # 全局节流 + 随机抖动，抑制代理反爬（高频连打触发掐断）
     try:
         if _use_official_api():
-            return _query_official(query, size)
+            return _apply_icp_filter(_query_official(query, size), official=True)
         # 代理接口：按 FOFA_API 特征自动选择协议（shenxd HTML 表格 / hacktwohub JSON）
         if _detect_proxy_type() == "shenxd":
-            return _query_shenxd(query, size)
-        return _query_proxy(query, size)
+            return _apply_icp_filter(_query_shenxd(query, size), official=False)
+        return _apply_icp_filter(_query_proxy(query, size), official=False)
     except Exception as e:
         if label:
             logger.error("FOFA 查询失败 [%s]: %s... → %s", label, query[:60], e)
