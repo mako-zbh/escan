@@ -435,6 +435,24 @@ WHERE icp_number IS NOT NULL AND icp_number <> ''
   AND icp_checked_at IS NULL;
 """),
 
+(13, "pg_trgm 扩展 + ILIKE 加速索引", """
+-- 漏洞列表搜索 / 模板名搜索走 ILIKE '%x%'，大表上无法走 btree。
+-- pg_trgm gin 索引可将其加速为索引扫描；扩展不可用（如托管 PG 未授权）时
+-- 整体容错跳过（NOTICE 不中断迁移），模糊搜索回退顺序扫描。
+DO $$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS pg_trgm;
+  CREATE INDEX IF NOT EXISTS idx_scan_results_matched_url_trgm
+    ON scan_results USING gin (matched_url gin_trgm_ops);
+  CREATE INDEX IF NOT EXISTS idx_poc_templates_name_trgm
+    ON poc_templates USING gin (name gin_trgm_ops);
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE NOTICE 'pg_trgm 或 trigram 索引不可用，跳过: %', SQLERRM;
+END
+$$;
+"""),
+
 ]
 
 

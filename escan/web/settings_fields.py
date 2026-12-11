@@ -115,6 +115,15 @@ SETTINGS_FIELDS: list[dict] = [
     {"key": "INTEL_MAX_CONCURRENT", "label": "情报/ICP 并发上限", "type": "number",
      "default": "1", "group": "运行",
      "description": "ICP 补全与情报同步任务的并发上限，超限返回 429"},
+    {"key": "ASSET_LIB_REFRESH_ON_SCAN", "label": "扫描完成自动刷新资产库", "type": "switch",
+     "default": "0", "group": "运行",
+     "description": "扫描收尾即时重建资产库（全量 join 代价高）；默认关闭，由每小时定时刷新兜底"},
+    {"key": "DATA_RETENTION_DAYS", "label": "扫描数据保留天数", "type": "number",
+     "default": "0", "group": "运行",
+     "description": "每小时清理超过 N 天的扫描任务及结果；0 = 关闭保留策略"},
+    {"key": "EXPORT_MAX_ROWS", "label": "漏洞导出行数上限", "type": "number",
+     "default": "50000", "group": "运行",
+     "description": "CSV 导出最多行数，超出时按扫描时间倒序截断并在文件首行提示"},
 
     # ---------- 代理池 ----------
     {"key": "PROXY_FILE", "label": "代理列表文件", "type": "text",

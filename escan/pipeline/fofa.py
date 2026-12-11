@@ -20,6 +20,10 @@ from ..utils.proxy import get_proxy, proxy_guard
 from ..utils.retry import retry
 from .icp.ratelimit import CircuitBreaker
 
+# 官方 API 连接复用：模块级 Session 复用 TCP/TLS 连接池（代理路径的 _proxy_session
+# 独立存在，因其管理授权 Cookie，两者互不污染）。超时/重试/proxy_guard 语义不变。
+_SESSION = requests.Session()
+
 logger = get_logger("pipeline.fofa")
 
 # ---------------------------------------------------------------------------
@@ -507,7 +511,7 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
     _wait_circuit()
     try:
         with proxy_guard(proxies):
-            resp = requests.get(
+            resp = _SESSION.get(
                 config.get("FOFA_OFFICIAL_API"),  # 运行时读取，热重载生效
                 params=params, timeout=180, proxies=proxies,
             )

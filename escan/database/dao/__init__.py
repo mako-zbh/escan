@@ -68,6 +68,7 @@ from .tasks import get_scan_task_status as get_scan_task_status
 from .tasks import list_scan_tasks as list_scan_tasks
 from .tasks import mark_scan_task_running as mark_scan_task_running
 from .tasks import mark_scan_task_stopped as mark_scan_task_stopped
+from .tasks import prune_old_scan_data as prune_old_scan_data
 from .tasks import reap_stale_tasks as reap_stale_tasks
 from .tasks import update_scan_task_output_dir as update_scan_task_output_dir
 from .templates import get_poc_template as get_poc_template

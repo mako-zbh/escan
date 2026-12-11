@@ -294,10 +294,12 @@ def run_icp_enrich(task_id: str | None = None, only_missing: bool = True,
 
     _flush_marks()
 
-    # 收尾：刷新资产库；任务状态 —— 停止的任务保持 stopped（不覆盖回 completed）
+    # 收尾：刷新资产库（仅开关打开时，默认靠每小时 maintenance 兜底）；
+    # 任务状态 —— 停止的任务保持 stopped（不覆盖回 completed）
     with get_cursor() as cur:
         if cur is not None:
-            refresh_asset_library(cur)
+            if config.getbool("ASSET_LIB_REFRESH_ON_SCAN", "false"):
+                refresh_asset_library(cur)
             if task_id and not stopped:
                 complete_scan_task(cur, task_id, "completed", {
                     "step1_assets": total,

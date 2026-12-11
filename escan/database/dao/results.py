@@ -1,9 +1,10 @@
 """扫描结果（scan_results）与主机提取（host_results）数据访问。"""
 
 import uuid
+from typing import Any
 
 
-def insert_scan_results(cursor, task_id: str, template_id: str,
+def insert_scan_results(cursor: Any, task_id: str, template_id: str,
                          lines: list[str]) -> int:
     """批量插入 nuclei 扫描结果。每行格式: [template] [proto] [severity] URL"""
     if cursor is None or not lines:
@@ -38,7 +39,7 @@ def insert_scan_results(cursor, task_id: str, template_id: str,
     return cursor.rowcount
 
 
-def get_scan_results_by_task(cursor, task_id: str) -> list[dict]:
+def get_scan_results_by_task(cursor: Any, task_id: str) -> list[dict]:
     if cursor is None:
         return []
     cursor.execute("""
@@ -50,7 +51,7 @@ def get_scan_results_by_task(cursor, task_id: str) -> list[dict]:
     )) for row in cursor.fetchall()]
 
 
-def insert_host_results(cursor, task_id: str, template_name: str,
+def insert_host_results(cursor: Any, task_id: str, template_name: str,
                         hosts: list[str], template_id: str | None = None) -> int:
     """批量插入 host 提取结果，按 (task_id, template_name, host) 去重。"""
     if cursor is None or not hosts:
@@ -139,7 +140,7 @@ def _build_vuln_where(severity: str, search: str, has_icp: str) -> tuple[str, li
     return where_clause, params
 
 
-def list_vulnerabilities(cursor, limit: int, offset: int, severity: str = "",
+def list_vulnerabilities(cursor: Any, limit: int, offset: int, severity: str = "",
                          search: str = "", has_icp: str = "") -> tuple[list[dict], int]:
     """漏洞列表（筛选 + 分页），返回 (items, total)。"""
     if cursor is None:
@@ -174,13 +175,17 @@ def list_vulnerabilities(cursor, limit: int, offset: int, severity: str = "",
     return items, total
 
 
-def export_vulnerabilities(cursor, severity: str = "", search: str = "",
-                           has_icp: str = "") -> list[dict]:
-    """漏洞全量导出行（CSV 导出用，不分页，筛选条件同列表）。"""
+def export_vulnerabilities(cursor: Any, severity: str = "", search: str = "",
+                           has_icp: str = "", limit: int = 0) -> list[dict]:
+    """漏洞全量导出行（CSV 导出用，筛选条件同列表）。
+
+    limit > 0 时按 scanned_at 倒序截断前 N 行（EXPORT_MAX_ROWS 内存上限）。
+    """
     if cursor is None:
         return []
     where_clause, params = _build_vuln_where(severity, search, has_icp)
 
+    limit_clause = "LIMIT %s" if limit and limit > 0 else ""
     cursor.execute(f"""
         SELECT pt.name AS vuln_name,
                sr.severity,
@@ -194,6 +199,7 @@ def export_vulnerabilities(cursor, severity: str = "", search: str = "",
         {_VULN_ICP_LATERAL}
         {where_clause}
         ORDER BY sr.scanned_at DESC
-    """, params)
+        {limit_clause}
+    """, params + [limit] if limit_clause else params)
 
     return [dict(zip(_VULN_ROW_COLUMNS, row)) for row in cursor.fetchall()]

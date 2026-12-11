@@ -29,6 +29,7 @@ import os
 import threading
 from pathlib import Path
 
+from .. import config
 from ..logging_config import get_logger
 from ..utils.network import extract_tags_from_yaml
 from .cache import (
@@ -314,7 +315,21 @@ def run_categorized(
         with get_cursor() as cur:
             complete_scan_task(cur, task_id, "completed", results)
 
-    # 扫描完成后刷新资产库（资产分类/ICP 关联即时可见；失败不阻断）
+    _refresh_asset_library_if_enabled()
+
+    logger.info("分类扫描完成: %s", results)
+    logger.info("输出目录: %s", out_dir)
+    return results
+
+
+def _refresh_asset_library_if_enabled() -> None:
+    """扫描收尾按开关刷新资产库（全量正则 join 重建，代价高）。
+
+    默认关闭（ASSET_LIB_REFRESH_ON_SCAN=false）：页面数据由每小时 maintenance
+    定时刷新兜底（最多延迟 1 小时）；开关打开时扫描完成即时重建。失败不阻断。
+    """
+    if not config.getbool("ASSET_LIB_REFRESH_ON_SCAN", "false"):
+        return
     try:
         from ..database.connection import get_cursor as _gc2
         from ..database.dao import refresh_asset_library
@@ -323,10 +338,6 @@ def run_categorized(
                 refresh_asset_library(_cur2)
     except Exception as _al_err:
         logger.warning("刷新资产库失败（不阻断扫描收尾）: %s", _al_err, exc_info=True)
-
-    logger.info("分类扫描完成: %s", results)
-    logger.info("输出目录: %s", out_dir)
-    return results
 
 
 def run_categorized_incremental(

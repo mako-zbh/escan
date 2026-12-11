@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, HTTPException
 
 from ...database.connection import get_cursor
@@ -20,12 +22,25 @@ router = APIRouter()
 
 # --- Stats ---
 
+# /api/stats 进程内 TTL 缓存：大表聚合代价高，前端轮询频繁；30s 内直接复用。
+# 无锁双检简化版（并发下最多多算一次，无害）；空结果不缓存（避免冻结空页面）。
+_STATS_TTL_SECONDS = 30.0
+_stats_cache: tuple[float, dict] | None = None
+
+
 @router.get("/stats", response_model=StatsResponse, tags=["System"])
 def stats():
+    global _stats_cache
+    cached = _stats_cache
+    if cached is not None and time.monotonic() - cached[0] < _STATS_TTL_SECONDS:
+        return cached[1]
     with get_cursor() as cur:
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
-        return _serialize(get_db_stats(cur))
+        data = _serialize(get_db_stats(cur))
+    if data:
+        _stats_cache = (time.monotonic(), data)
+    return data
 
 
 @router.get("/severity", tags=["System"])

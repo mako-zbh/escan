@@ -8,6 +8,7 @@ import io
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 
+from ... import config
 from ...database.connection import get_cursor
 from ...database.dao import export_vulnerabilities
 from ...database.dao import (
@@ -50,9 +51,17 @@ def vulnerabilities_export(
         if cur is None:
             raise HTTPException(status_code=503, detail="database not available")
 
-        rows = export_vulnerabilities(cur, severity, search, has_icp)
+        max_rows = config.getint("EXPORT_MAX_ROWS", "50000")  # 运行时读取，热重载生效
+        rows = export_vulnerabilities(cur, severity, search, has_icp, limit=max_rows)
 
+    # 截断时在首行加注释提示（D5：上限消除内存风险，不做流式改造）
+    truncated = max_rows > 0 and len(rows) >= max_rows
     output = io.StringIO()
+    if truncated:
+        output.write(
+            f"# 注意：结果超过导出上限 {max_rows} 行，仅导出最新 {max_rows} 行；"
+            f"请缩小筛选范围（严重度/关键词/备案）获取完整数据\n"
+        )
     writer = csv.writer(output)
     writer.writerow(["漏洞名称", "严重度", "资产URL", "域名", "ICP备案号", "备案主体", "扫描时间"])
     for row in rows:
