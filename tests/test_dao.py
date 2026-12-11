@@ -13,6 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from escan.database import dao
+from escan.database.dao import list_template_categories as _ltc
+from escan.database.dao import list_templates as _lt
 from escan.web.routes._common import _build_vuln_where
 from tests.fakes import FakeCursor
 
