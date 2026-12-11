@@ -43,6 +43,19 @@ def list_templates(
         return {"items": _serialize(items), "total": total, "limit": limit, "offset": offset}
 
 
+@router.post("/templates/sync", tags=["Templates"])
+def sync_templates_endpoint(poc_dir: str = Query(default="")):
+    """把 nuclei-poc 目录的模板登记进 DB（仅登记不扫描）；新传模板后页面立即可见。"""
+    from ...pipeline.template_sync import sync_templates
+
+    try:
+        return sync_templates(poc_dir or None)
+    except FileNotFoundError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except RuntimeError as err:
+        raise HTTPException(status_code=503, detail=str(err)) from err
+
+
 @router.get("/templates/{template_id}", response_model=TemplateDetailResponse, tags=["Templates"])
 def template_detail(template_id: str):
     with get_cursor() as cur:

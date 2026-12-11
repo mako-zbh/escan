@@ -99,6 +99,13 @@ export const getTemplates = (
 export const getTemplateDetail = (id: string) =>
   fetchJSON<TemplateDetail>(`/templates/${id}`);
 
+/** 把 nuclei-poc 目录模板登记进 DB（仅登记不扫描）；返回 {total, added, updated, skipped, poc_dir} */
+export const syncTemplates = () =>
+  fetchJSON<{ total: number; added: number; updated: number; skipped: number; poc_dir: string }>(
+    '/templates/sync',
+    { method: 'POST' },
+  );
+
 export const getTemplateUrls = (id: string, taskId?: string) =>
   fetchJSON<Asset[]>(`/templates/${id}/urls${taskId ? `?task_id=${taskId}` : ''}`);
 

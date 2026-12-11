@@ -333,6 +333,22 @@ def cmd_pipeline_icp_enrich(args):
         print(f"断点文件: {results['checkpoint']}（--resume 续跑）")
 
 
+def cmd_pipeline_sync_templates(args):
+    """把模板目录登记进 poc_templates 表（模板页/检索立即可见，无需先扫描）。"""
+    from .pipeline.template_sync import sync_templates
+
+    try:
+        result = sync_templates(args.poc_dir or None)
+    except FileNotFoundError as err:
+        print(f"[✗] {err}")
+        raise SystemExit(1) from err
+    except RuntimeError as err:
+        print(f"[✗] {err}")
+        raise SystemExit(1) from err
+    print(f"[✓] 同步完成: 目录={result['poc_dir']} 共 {result['total']} 个 YAML"
+          f" 新增 {result['added']} 更新 {result['updated']} 跳过(格式异常) {result['skipped']}")
+
+
 def cmd_pipeline_status(args):
     from .pipeline.orchestrator import get_status
     setup_logging("escan")
@@ -529,6 +545,12 @@ def main():
     enrich_parser.add_argument("--limit", type=int, default=None, help="最多处理主机数")
     enrich_parser.add_argument("--resume", action="store_true", help="从断点续跑")
     enrich_parser.set_defaults(func=cmd_pipeline_icp_enrich)
+
+    sync_tpl_parser = pipe_sub.add_parser(
+        "sync-templates", help="把 nuclei-poc 目录模板登记进 DB（仅登记不扫描）"
+    )
+    sync_tpl_parser.add_argument("poc_dir", nargs="?", default="", help="模板目录（默认 nuclei-poc/）")
+    sync_tpl_parser.set_defaults(func=cmd_pipeline_sync_templates)
 
     # --- server ---
     server_parser = sub.add_parser("server", help="启动 Web 服务（API + 前端）")

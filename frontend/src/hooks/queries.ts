@@ -75,6 +75,17 @@ export const useTemplateDetail = (id: string) =>
     enabled: !!id,
   });
 
+/** 同步 nuclei-poc 目录模板到模板库（仅登记不扫描） */
+export const useSyncTemplates = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.syncTemplates(),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.templates.all });
+    },
+  });
+};
+
 export const useTasks = (limit = 20, offset = 0) =>
   useQuery({
     queryKey: queryKeys.tasks,

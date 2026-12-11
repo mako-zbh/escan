@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useTemplates } from '../hooks/queries';
+import { useTemplates, useSyncTemplates } from '../hooks/queries';
+import { Button } from '@/components/ui/button';
+import { RefreshCw } from 'lucide-react';
 import FilterBar from '../components/FilterBar';
 import Pagination from '../components/Pagination';
 import { severityBadgeClass } from '../utils/format';
@@ -25,6 +27,7 @@ export default function Templates() {
   const [search, setSearch] = useState('');
   const [severity, setSeverity] = useState('');
   const [hasIcp, setHasIcp] = useState('');
+  const syncM = useSyncTemplates();
 
   // TanStack Query：筛选/分页参数进 queryKey，过期响应由缓存层天然丢弃（替代 seqRef）
   const {
@@ -35,10 +38,29 @@ export default function Templates() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">模板库</h1>
-        <p className="text-sm text-muted-foreground">共 {total} 个模板</p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">模板库</h1>
+          <p className="text-sm text-muted-foreground">共 {total} 个模板</p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => syncM.mutate()}
+          disabled={syncM.isPending}
+        >
+          <RefreshCw className={`size-4 ${syncM.isPending ? 'animate-spin' : ''}`} />
+          同步模板目录
+        </Button>
       </div>
+      {syncM.data && (
+        <p className="text-xs text-muted-foreground">
+          上次同步：共 {syncM.data.total} 个 YAML，新增 {syncM.data.added}，更新 {syncM.data.updated}，跳过 {syncM.data.skipped}（目录 {syncM.data.poc_dir}）
+        </p>
+      )}
+      {syncM.isError && (
+        <p className="text-xs text-destructive">同步失败：{String(syncM.error)}</p>
+      )}
 
       <FilterBar
         search={search}
