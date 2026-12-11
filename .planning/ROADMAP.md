@@ -5,9 +5,12 @@
 ## 进度
 
 - [x] 快赢批：稳定性修复 — ✅ 已完成（commit 652a5a6，2026-12-11）
-- [ ] **下一步：Phase「核心可测试性 + orchestrator 解耦」**（见下方提案）— 待规划
+- [x] **Phase 01「核心可测试性 + orchestrator 解耦」— ✅ 已完成（2026-12-11，VERIFICATION: passed）**
+  - Wave1 测试防线 `38d19fe` / Wave2 拆分+事件总线 `57800d2` / Wave3 dao 收拢 `608f4f5` / Wave4 ICP 收敛 `f371a1f`
+  - 详见 `.planning/phases/01-core-testability-decouple/01-VERIFICATION.md`
+- [ ] **下一步：pipeline-parallelization seed 已解锁**（触发条件满足）——管线并行化开工前先写 PLAN
 
-## Phase 提案
+## Phase 提案（已执行完毕，留档）
 
 ### Phase：核心可测试性 + orchestrator 解耦
 

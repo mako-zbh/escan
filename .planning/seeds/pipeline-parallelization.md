@@ -1,4 +1,8 @@
 ---
+status: unlocked
+unlocked_date: 2026-12-11
+unlock_evidence: Phase01 VERIFICATION passed（.planning/phases/01-core-testability-decouple/01-VERIFICATION.md）
+---
 title: 管线并行化（Step 1/2/4 跨模板有界并行）
 date: 2026-12-11
 trigger_condition: orchestrator.py 拆分（steps/resume/reporting/engines）完成 + orchestrator/dao 测试防线就位后启动。并行化必须建立在可测试的干净 step 接口之上。
