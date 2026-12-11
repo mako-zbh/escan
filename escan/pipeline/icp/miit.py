@@ -106,6 +106,37 @@ def _parse_miit_results(data: dict, query_name: str) -> list[dict]:
     return results
 
 
+def _registrable_domain(host: str) -> str:
+    """子域名 → 可注册主域（MIIT 备案库只索引主域，子域直接查必空）。
+
+    实测：qq.com → 粤B2-20090059；mail.qq.com → 0 条。
+    常见二级后缀（com.cn/net.cn/...）取三段，其余取两段。
+    """
+    host = (host or "").strip().lower()
+    if not host or _is_ip(host):
+        return host
+    labels = host.split(".")
+    if len(labels) <= 2:
+        return host
+    second_level = {
+        "com", "net", "org", "gov", "edu", "ac", "co",
+    }
+    second_tlds = {
+        f"{a}.{b}"
+        for a in second_level
+        for b in ("cn", "jp", "uk", "hk", "tw", "au", "kr", "sg")
+    }
+    tail2 = ".".join(labels[-2:])
+    if tail2 in second_tlds:
+        return ".".join(labels[-3:])
+    return tail2
+
+
+def _is_ip(host: str) -> bool:
+    import re
+    return bool(re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", host))
+
+
 def query_icp_single(name: str) -> dict:
     """同步查询单个域名/IP 的 ICP 备案信息。"""
     try:
@@ -136,9 +167,17 @@ def query_icp_batch(hosts: list[str], concurrency: int = 3) -> list[dict]:
     async def _query_one(host: str) -> dict:
         async with semaphore:
             try:
-                raw = await _query_single_async(host)
-                results = _parse_miit_results(raw, host)
-                return {"ip": host, "results": results, "error": None}
+                base = _registrable_domain(host)
+                raw = await _query_single_async(base)
+                results = _parse_miit_results(raw, base)
+                if base != host:
+                    logger.debug("MIIT 子域归一: %s → %s", host, base)
+                return {
+                    "ip": host,
+                    "queried_domain": base,
+                    "results": results,
+                    "error": None,
+                }
             except Exception as e:
                 logger.error("MIIT ICP 查询失败 [%s]: %s", host, e)
                 return {"ip": host, "results": [], "error": str(e)}

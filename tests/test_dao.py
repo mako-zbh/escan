@@ -232,3 +232,38 @@ def test_list_template_categories_groups_and_orders():
         {"category": "其他系统", "count": 3},
     ]
     assert "GROUP BY" in cur.last_sql
+
+# ---------------------------------------------------------------------------
+# MIIT 子域归一（备案库只索引主域）
+# ---------------------------------------------------------------------------
+
+def test_registrable_domain_normalization():
+    from escan.pipeline.icp.miit import _registrable_domain as _reg
+    assert _reg("mail.qq.com") == "qq.com"
+    assert _reg("www.hikvision.com") == "hikvision.com"
+    assert _reg("a.b.com.cn") == "b.com.cn"        # 二级后缀取三段
+    assert _reg("x.com") == "x.com"                # 已是主域
+    assert _reg("1.2.3.4") == "1.2.3.4"            # IP 不动
+    assert _reg("gov.cn") == "gov.cn"              # 两段保留
+    assert _reg("") == ""
+
+
+def test_query_icp_batch_subdomain_queries_base(monkeypatch):
+    """batch 对子域查主域，条目保留原 host 并带 queried_domain。"""
+    import escan.pipeline.icp.miit as m
+
+    seen = {}
+    monkeypatch.setattr(m, "_miit_lock", type("L", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})())
+    monkeypatch.setattr(m, "_parse_miit_results",
+                        lambda raw, name: [{"domain": name, "icp": "X"}])
+
+    async def fake_query(name):
+        seen["queried"] = name
+        return {"code": 200, "params": {}}
+
+    monkeypatch.setattr(m, "_query_single_async", fake_query)
+    out = m.query_icp_batch(["mail.qq.com"])
+    assert seen["queried"] == "qq.com"
+    assert out[0]["ip"] == "mail.qq.com"
+    assert out[0]["queried_domain"] == "qq.com"
+    assert out[0]["results"][0]["icp"] == "X"
