@@ -257,10 +257,12 @@ _HOST_IS_IP = "host ~ '^\\d{1,3}(\\.\\d{1,3}){3}$'"
 _ASSET_ENTITY_EXPR = (f"CASE WHEN {_HOST_IS_IP} THEN host "
                       f"ELSE {root_domain_expr('host')} END")
 # 指纹证据：非通用 title 优先；其次组件集（SQL 侧再排序一次——防御性归一，
-# 不依赖写入侧的升序约定）；两者皆无 = NULL
+# 不依赖写入侧的升序约定）；两者皆无 = NULL。
+# 通用标题（如"用户登录"）只是 title 不构成证据——落到组件分支继续判，
+# 不把整行判成无证据（title 通用 + 组件集相同仍是确凿的同一指纹）。
 _ASSET_FP_EXPR = f"""CASE
-    WHEN {generic_title_expr("btrim(COALESCE(title, ''))")} THEN NULL
-    WHEN btrim(COALESCE(title, '')) <> '' THEN 't:' || btrim(COALESCE(title, ''))
+    WHEN NOT ({generic_title_expr("btrim(COALESCE(title, ''))")})
+         AND btrim(COALESCE(title, '')) <> '' THEN 't:' || btrim(COALESCE(title, ''))
     WHEN COALESCE(array_length(components, 1), 0) > 0
         THEN 'c:' || array_to_string(
                  (SELECT array_agg(x ORDER BY x) FROM unnest(components) AS x), ',')

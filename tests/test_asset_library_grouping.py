@@ -96,9 +96,9 @@ class TestFingerprintGate:
     """指纹证据判据 SQL：非通用 title 优先、其次组件集、皆无 = NULL（独立行）。"""
 
     def test_fp_expr_structure(self):
+        """非通用 title 优先、其次组件集；通用 title 落组件分支而非整行无证据。"""
         expr = al_dao._ASSET_FP_EXPR
-        assert expr.index(generic_title_expr("btrim(COALESCE(title, ''))")) < \
-            expr.index("'t:'") < expr.index("'c:'")
+        assert expr.index("NOT (") < expr.index("'t:'") < expr.index("'c:'")
         assert "ELSE NULL" in expr
 
     def test_group_key_keeps_evidenceless_rows_independent(self):
