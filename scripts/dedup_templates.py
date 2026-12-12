@@ -159,14 +159,21 @@ def main() -> int:
                 )
                 # 5c. 删模板行（dedup_index/coverage/icp_stats 级联；资产库不受影响）
                 cur.execute("DELETE FROM poc_templates WHERE template_id = %s", (lid,))
-                # 5d. YAML 文件隔离（不删除）
+                # 5d. YAML 文件隔离（不删除）。nuclei-poc 常为卷挂载点，与容器
+                # /app 可能跨设备——rename 会 EXDEV，必须 shutil.move（复制+删）
                 meta = next((m for m in metas if m["id"] == lid), None)
                 if meta:
                     src = Path(meta["file"])
                     if src.is_file():
-                        quarantine.mkdir(parents=True, exist_ok=True)
-                        src.rename(quarantine / src.name)
-                        moved += 1
+                        try:
+                            import shutil
+
+                            quarantine.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(src), str(quarantine / src.name))
+                            moved += 1
+                        except OSError as err:
+                            skipped_files += 1
+                            print(f"  [!] 隔离文件失败 {src}: {err}")
                     else:
                         skipped_files += 1
                 print(f"  合并 {lid} → {a['keep']}")
