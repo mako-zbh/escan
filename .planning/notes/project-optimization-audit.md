@@ -315,3 +315,35 @@ keyset 分页（等 N-2 阈值触发）、checkpoint 双写、cli print→logger
 - 5 组「同路径疑似不同漏洞」人工保留（wordpress admin-ajax ×4、phpbb/一起云、pt3upd 穿越/注入、dataease/datagear、easycvr 双 info-leak）——CVE 判定判定不相交，合并需人工逐个确认。
 - 本地仓库 nuclei-poc/ 仍有孪生文件副本（git-ignore，不影响 st）；如本地也需清理可跑同款脚本（本地库独立）。
 - 列表展示名取组内最新模板名（array_agg 代表），合并键为去空白归一化名 + 主域 + 备案号。
+
+## 第三轮：资产实体×指纹严格查重（2026-12-12）
+
+### 需求与口径（用户决策）
+
+- 原话：「资产要严格查重，同一主域下的子域不同指纹才能算不同资产」。
+- st 普查：资产库 3118 行 = IP 实体 2454 个（2972 行，95%）+ 域名实体 ~135 个（146 行，**title 全空**）。
+- AskUserQuestion 两项决策：**实体×指纹统一规则**（IP 与主域同规则，误合并风险最低）；
+  **空指纹保持独立行**（无确凿证据不判异，只有指纹确凿相同才合并）。
+
+### 实现（读取层分组 + 写入层补指纹，存量数据零变更）
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 迁移 v15 | models.py | discovered_assets/asset_library 加 components TEXT[]（历史 NULL，新扫描积累） |
+| 写入 | hunter.py / fofa.py / steps/common.py / dao/assets.py | hunter 官方 API component 解析（去版本、升序去重）→ FofaAsset.components → 入库清洗 |
+| 派生 | dao/asset_library.py refresh | comp_agg 按 (host,port,scheme) 合并组件并集；**修复 MAX(severity) 文本序 bug**（'medium' 会盖过 'critical'）→ 权重排序取顶 |
+| 读取 | dao/asset_library.py list/export + stats.logical_total | 实体（IP 或主域，与漏洞列表 root_domain 同源表达式）×指纹（非通用 title 优先、其次组件集）分组；指纹空/通用标题（用户登录/index/404 等 17 词黑名单）→ 行自身键独立行；成员全保留（member_hosts/member_ports），计数 SUM、severity 权重取顶，代表成员（host 最短/最低端口）可进详情 |
+| 前端 | AssetLibrary.tsx / types | 合并行显示「N 入口」徽标（tooltip 列成员）；资产总数卡片改 logical_total 口径 |
+
+### 验证
+
+- 本地临时 PG（initdb :15433，用完即删）端到端 27 项断言 **ALL PASS**：同 IP 同 title 合并+SUM+critical 权重、乱序组件集归一合并、通用 title 独立、跨实体不合并、无证据独立、q/vuln_only 筛选组级生效、refresh 聚合。
+- 过程修 SQL 结构错误 ×2：PG 无嵌套数组（array_agg(text[]) 二维后 unnest 吐标量）→ 数组去重拆独立 CTE 一维展平再 JOIN；count 漏分组 → COUNT(DISTINCT group_key)。
+- 关卡：pytest 412 passed（新增 test_asset_library_grouping.py 21 项，含迁移锚定改 v15）、ruff、mypy、前端 lint/build/vitest 全绿。
+- **st 验证待部署后做**（本轮未触碰生产；热补丁被权限正确拦截，走 bundle+rebuild 正规通道）。
+
+### 预期与残留
+
+- 现库存合并效果有限（域名侧 title 全空、IP 大组多为通用「用户登录」）——规则与指纹通道建好后，component/title 随新扫描积累，合并逐步生效。
+- 通用标题黑名单是前缀匹配（"LEAN MES - 用户登录" 不受影响）；黑名单词表与 Python 判定同源常量。
+- 同 IP 上不同端口真正不同服务（43.134.107.84: 5672 RabbitMQ vs :1234）在无 title/组件时保持独立行，指纹到位后自动归组。
