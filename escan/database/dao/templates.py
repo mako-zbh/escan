@@ -22,12 +22,15 @@ def upsert_poc_template(cursor: Any, data: dict) -> bool:
         VALUES (%(template_id)s, %(name)s, %(severity)s, %(tags)s, %(category)s, %(file_path)s, %(fofa_query)s, %(api_truncated)s, NOW(), NOW())
         ON CONFLICT (template_id) DO UPDATE SET
             name = EXCLUDED.name,
-            severity = EXCLUDED.severity,
-            tags = EXCLUDED.tags,
+            -- 扫描流程 upsert 只带 {id,name}（severity=None）：COALESCE 防止
+            -- 每次扫描把登记好的 severity 抹成 NULL（2026-12-12 实测 70 模板受害）
+            severity = COALESCE(EXCLUDED.severity, poc_templates.severity),
+            tags = COALESCE(EXCLUDED.tags, poc_templates.tags),
             category = COALESCE(poc_templates.category, EXCLUDED.category),
             file_path = COALESCE(EXCLUDED.file_path, poc_templates.file_path),
             fofa_query = COALESCE(EXCLUDED.fofa_query, poc_templates.fofa_query),
-            api_truncated = EXCLUDED.api_truncated,
+            -- 截断标记一旦为真不可回退（低信息量的 upsert 不覆盖历史事实）
+            api_truncated = poc_templates.api_truncated OR EXCLUDED.api_truncated,
             updated_at = NOW()
     """, {
         "template_id": data["id"],

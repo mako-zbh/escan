@@ -57,12 +57,16 @@ def template_categories():
 
 
 @router.post("/templates/sync", tags=["Templates"])
-def sync_templates_endpoint(poc_dir: str = Query(default="")):
-    """把 nuclei-poc 目录的模板登记进 DB（仅登记不扫描）；新传模板后页面立即可见。"""
+def sync_templates_endpoint(poc_dir: str = Query(default=""), force: bool = Query(default=False)):
+    """把 nuclei-poc 目录的模板登记进 DB（仅登记不扫描）；新传模板后页面立即可见。
+
+    force=True 时跳过指纹查重（同指纹不同漏洞的误杀放行，被拦清单见返回值
+    duplicate_files）。
+    """
     from ...pipeline.template_sync import sync_templates
 
     try:
-        return sync_templates(poc_dir or None)
+        return sync_templates(poc_dir or None, force=force)
     except FileNotFoundError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except RuntimeError as err:

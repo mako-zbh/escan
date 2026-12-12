@@ -160,7 +160,10 @@ def scan(
 
                 with out_lock:
                     hit_count += 1
-                    out_f.write(hit_url + "\n")
+                    # 落盘保留完整 JSONL 原始行（severity/protocol/matched-at
+                    # 供入库解析）；此前只写裸 URL，severity 永远入库为 NULL。
+                    # 旧裸 URL 结果文件仍按文本格式回退解析（resume 兼容）。
+                    out_f.write(clean + "\n")
                     out_f.flush()  # 实时落盘，便于其他进程读取
                 _safe_callback(on_hit, hit_url)
 

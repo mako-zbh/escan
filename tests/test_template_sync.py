@@ -60,7 +60,9 @@ def test_sync_templates_upserts_and_counts(poc_dir):
         ctx_mon.undo()
 
     assert result == {
-        "total": 3, "added": 1, "updated": 1, "skipped": 1, "poc_dir": str(poc_dir),
+        "total": 3, "added": 1, "updated": 1, "skipped": 1,
+        "duplicates": 0, "duplicate_files": [], "generic_overlap": 0,
+        "poc_dir": str(poc_dir),
     }
     # upsert 执行了 2 次（a、b；bad 被跳过）
     upserts = [e for e in ctx.cursor.executed if "INSERT INTO poc_templates" in e[0]]

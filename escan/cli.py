@@ -338,7 +338,7 @@ def cmd_pipeline_sync_templates(args):
     from .pipeline.template_sync import sync_templates
 
     try:
-        result = sync_templates(args.poc_dir or None)
+        result = sync_templates(args.poc_dir or None, force=args.force)
     except FileNotFoundError as err:
         print(f"[✗] {err}")
         raise SystemExit(1) from err
@@ -346,7 +346,15 @@ def cmd_pipeline_sync_templates(args):
         print(f"[✗] {err}")
         raise SystemExit(1) from err
     print(f"[✓] 同步完成: 目录={result['poc_dir']} 共 {result['total']} 个 YAML"
-          f" 新增 {result['added']} 更新 {result['updated']} 跳过(格式异常) {result['skipped']}")
+          f" 新增 {result['added']} 更新 {result['updated']} 跳过(格式异常) {result['skipped']}"
+          f" 拦截(孪生指纹) {result['duplicates']} 泛路径重叠 {result['generic_overlap']}")
+    for item in result.get("duplicate_files", [])[:10]:
+        print(f"    拦截: {item['id']} (与 {item['conflict_with']} 同指纹)")
+
+
+def cmd_pipeline_sync_templates_force(args):
+    """force 同步：跳过指纹查重（确认同指纹不同漏洞的误杀时使用）。"""
+    cmd_pipeline_sync_templates(args)
 
 
 def cmd_pipeline_status(args):
@@ -550,6 +558,8 @@ def main():
         "sync-templates", help="把 nuclei-poc 目录模板登记进 DB（仅登记不扫描）"
     )
     sync_tpl_parser.add_argument("poc_dir", nargs="?", default="", help="模板目录（默认 nuclei-poc/）")
+    sync_tpl_parser.add_argument("--force", action="store_true",
+                                 help="跳过指纹查重（同指纹不同漏洞的误杀放行）")
     sync_tpl_parser.set_defaults(func=cmd_pipeline_sync_templates)
 
     # --- server ---
