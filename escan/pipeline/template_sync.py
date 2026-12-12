@@ -23,7 +23,8 @@ def _request_fingerprints(data: dict) -> list[str]:
     （payload 是探测签名的一部分，孪生模板连 query 都一致）。
     """
     fps: list[str] = []
-    for req in data.get("requests") or []:
+    # nuclei 标准根键是 http:，手写模板也见 requests: —— 两者都读
+    for req in (data.get("requests") or data.get("http") or []):
         if not isinstance(req, dict):
             continue
         method = str(req.get("method") or "GET").upper()

@@ -1,5 +1,6 @@
 """模板指纹闸门与 severity 保留回归测试（2026-12-12 模板孪生/severity 双 bug）。"""
 
+import textwrap
 from pathlib import Path
 
 from escan.pipeline.template_sync import (
@@ -78,6 +79,21 @@ class TestFingerprintHelpers:
     def test_cve_extracted(self, tmp_path):
         meta = _parse_template_meta(_write(tmp_path, "c.yaml", _CVE_NEW))
         assert meta["cve_list"] == ["CVE-2026-12345"]
+
+    def test_standard_http_root_key_fingerprinted(self, tmp_path):
+        """nuclei 标准根键是 http: 而非 requests:——只认 requests 会漏掉
+        全部标准模板的指纹（2026-12-12 print 孪生漏合并的根因）。"""
+        yaml_http = textwrap.dedent("""\
+            id: foo-http-root
+            info:
+              name: 标准格式模板
+            http:
+              - method: POST
+                path:
+                  - "{{BaseURL}}/CommMng/Print/GetPrintInfo"
+        """)
+        meta = _parse_template_meta(_write(tmp_path, "h.yaml", yaml_http))
+        assert meta["fingerprints"] == ["POST:/CommMng/Print/GetPrintInfo"]
 
 
 class TestSyncTemplatesGate:
