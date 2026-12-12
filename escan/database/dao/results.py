@@ -3,6 +3,8 @@
 import uuid
 from typing import Any
 
+from .common import root_domain_expr
+
 
 def insert_scan_results(cursor: Any, task_id: str, template_id: str,
                          lines: list[str]) -> int:
@@ -164,15 +166,9 @@ _VULN_ICP_LATERAL = f"""LEFT JOIN LATERAL (
 _VULN_ROW_COLUMNS = ("vuln_name", "severity", "asset", "scanned_at",
                      "icp_domain", "icp_number", "icp_company", "hit_count")
 
-# 主域提取（近似 PSL）：IP 原样返回；二级公有后缀（com.cn / co.uk 等）取末三段；
-# 其余取末两段。仅覆盖本项目数据常见 TLD 形态，无第三方 PSL 依赖。
-# __HOST__ 为 token 注入（不用 f-string/format：表达式含 '{}'、'^' 等易冲突字符）
-_ROOT_DOMAIN_EXPR = """CASE
-    WHEN __HOST__ ~ '^\\d{1,3}(\\.\\d{1,3}){3}$' THEN __HOST__
-    WHEN lower(__HOST__) ~ '\\.(com|net|org|gov|edu|ac)\\.(cn|uk|jp|hk|tw|kr|mo)$'
-        THEN (regexp_match(__HOST__, '[^.]+\\.[^.]+\\.[^.]+$'))[1]
-    ELSE (regexp_match(__HOST__, '[^.]+\\.[^.]+$'))[1]
-END""".replace("__HOST__", _VULN_HOST_EXPR)
+# 主域提取（近似 PSL）：与 asset_library 资产分组共用 dao/common 的同源实现
+# （后缀表、token 注入方式见 root_domain_expr 文档）
+_ROOT_DOMAIN_EXPR = root_domain_expr(_VULN_HOST_EXPR)
 
 # 组内严重度取最高（文本 MAX 会按字母序，需显式映射等级）
 _SEVERITY_RANK_EXPR = """CASE sr.severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4

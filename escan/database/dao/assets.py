@@ -38,16 +38,20 @@ def insert_discovered_assets(cursor: Any, task_id: str, template_id: str,
         port = r.get("port")
         if not isinstance(port, int):
             port = None  # 防御：非 int 端口存 NULL，上游清洗应已确保类型正确
+        # 组件指纹：防御清洗（去空、去重、升序；空集存 NULL = 无指纹证据）
+        raw_components = r.get("components") or []
+        components = sorted({c.strip() for c in raw_components
+                             if isinstance(c, str) and c.strip()}) or None
         rows.append((
             str(uuid.uuid4()), task_id, template_id,
             url, r.get("host"), port, r.get("scheme", "http"),
             r.get("title"), engine, r.get("query_used"),
-            url_hash,
+            url_hash, components,
         ))
 
     execute_values(cursor, """
         INSERT INTO discovered_assets
-            (asset_id, task_id, template_id, url, host, port, scheme, title, engine, query_used, url_hash)
+            (asset_id, task_id, template_id, url, host, port, scheme, title, engine, query_used, url_hash, components)
         VALUES %s
         ON CONFLICT (task_id, template_id, url) DO NOTHING
     """, rows, page_size=200)

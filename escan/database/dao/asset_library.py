@@ -2,7 +2,13 @@
 
 from typing import Any
 
-from .common import _ASSET_LIB_COLUMNS, _row_to_asset
+from .common import (
+    _ASSET_LIB_COLUMNS,
+    _row_to_asset,
+    generic_title_expr,
+    root_domain_expr,
+    severity_max_text_expr,
+)
 
 
 def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
@@ -67,6 +73,17 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
                 GROUP BY 1, 2, 3, 4
             ) t WHERE rn = 1
         ),
+        comp_agg AS (
+            -- 组件指纹（hunter 官方 API component 名，入库时已升序去重）：
+            -- 按 (host, port, scheme) 合并各发现行的组件并集，供实体×指纹查重
+            SELECT lower(da.host) AS host, da.port, lower(da.scheme) AS scheme,
+                   ARRAY_AGG(DISTINCT c ORDER BY c) AS components
+            FROM discovered_assets da
+            CROSS JOIN LATERAL unnest(da.components) AS c
+            WHERE da.host IS NOT NULL
+              __HF_DA__
+            GROUP BY 1, 2, 3
+        ),
         icp_agg AS (
             SELECT lower(x.host) AS host,
                    x.icp_number,
@@ -112,17 +129,20 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
             __HF_HR__
         ),
         vuln_agg AS (
-            SELECT host, port, scheme, COUNT(*) AS vuln_count, MAX(severity) AS severity_max
+            SELECT host, port, scheme, COUNT(*) AS vuln_count,
+                   -- 文本 MAX 按字母序（'medium' 会盖过 'critical'），按权重取顶
+                   __SEVMAX__ AS severity_max
             FROM vuln_hits
             GROUP BY 1, 2, 3
         )
         INSERT INTO asset_library
-            (host, port, scheme, title, fingerprints, category, engines,
+            (host, port, scheme, title, fingerprints, components, category, engines,
              icp_number, icp_company, icp_province, icp_nature,
              template_count, url_count, task_count, vuln_count, severity_max,
              first_seen_at, last_seen_at)
         SELECT u.host, u.port, u.scheme, a.title,
-               COALESCE(a.fingerprints, '{}'), c.category, COALESCE(a.engines, '{}'),
+               COALESCE(a.fingerprints, '{}'), COALESCE(comp.components, '{}'),
+               c.category, COALESCE(a.engines, '{}'),
                i.icp_number, i.icp_company, i.icp_province, i.icp_nature,
                COALESCE(a.template_count, 0), COALESCE(a.url_count, 0), COALESCE(a.task_count, 0),
                COALESCE(v.vuln_count, 0), v.severity_max,
@@ -137,6 +157,8 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
                ON a.host = u.host AND a.port = u.port AND a.scheme = u.scheme
         LEFT JOIN cat_agg c
                ON c.host = u.host AND c.port = u.port AND c.scheme = u.scheme
+        LEFT JOIN comp_agg comp
+               ON comp.host = u.host AND comp.port = u.port AND comp.scheme = u.scheme
         LEFT JOIN LATERAL (
             SELECT i.* FROM icp_dedup i
             -- 子域回退匹配用 RIGHT() 实现（等价于通配符后缀匹配）：
@@ -154,6 +176,7 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
         ON CONFLICT (host, port, scheme) DO UPDATE SET
             title = EXCLUDED.title,
             fingerprints = EXCLUDED.fingerprints,
+            components = EXCLUDED.components,
             category = EXCLUDED.category,
             engines = EXCLUDED.engines,
             icp_number = EXCLUDED.icp_number,
@@ -170,7 +193,10 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
             -- 查询完成标记不在聚合里产生，刷新时保留既有值（不冲掉已查记录）
             icp_checked_at = asset_library.icp_checked_at
     """
-    sql = sql.replace("__HF_DA__", hf_da).replace("__HF_HR__", hf_hr)
+    sql = (sql
+           .replace("__HF_DA__", hf_da)
+           .replace("__HF_HR__", hf_hr)
+           .replace("__SEVMAX__", severity_max_text_expr("severity")))
     if host_params:
         cursor.execute(sql, {"hosts": host_params})
     else:
@@ -212,11 +238,88 @@ def refresh_asset_library(cursor: Any, hosts: list[str] | None = None) -> int:
     return cursor.fetchone()[0]
 
 
+# --- 实体×指纹查重（读取层分组，资产库列表/导出/统计共用） ---
+
+# 资产库行物理键是 (host, port, scheme)；列表层按「实体×指纹」合并为逻辑资产。
+# 口径（2026-12-12 用户决策）：同一实体（IP 或主域）下，指纹确凿相同的行合并
+# 为一条——指纹 = title（非通用名，优先）或组件集；指纹为空或仅通用标题
+# （如"用户登录"）视为无证据，保持独立行（无确凿差异不判异）。
+_ASSET_LIB_GROUPED_COLUMNS = (
+    "host", "port", "scheme", "title", "fingerprints", "category", "components",
+    "engines", "icp_number", "icp_company", "icp_province", "icp_nature",
+    "template_count", "url_count", "task_count", "vuln_count", "severity_max",
+    "entity_type", "entity", "member_count", "member_hosts", "member_ports",
+    "first_seen_at", "last_seen_at", "icp_checked_at",
+)
+
+_HOST_IS_IP = "host ~ '^\\d{1,3}(\\.\\d{1,3}){3}$'"
+# 实体：IP 即实体本身；域名取主域（与漏洞列表 root_domain 同源表达式）
+_ASSET_ENTITY_EXPR = (f"CASE WHEN {_HOST_IS_IP} THEN host "
+                      f"ELSE {root_domain_expr('host')} END")
+# 指纹证据：非通用 title 优先；其次组件集（SQL 侧再排序一次——防御性归一，
+# 不依赖写入侧的升序约定）；两者皆无 = NULL
+_ASSET_FP_EXPR = f"""CASE
+    WHEN {generic_title_expr("btrim(COALESCE(title, ''))")} THEN NULL
+    WHEN btrim(COALESCE(title, '')) <> '' THEN 't:' || btrim(COALESCE(title, ''))
+    WHEN COALESCE(array_length(components, 1), 0) > 0
+        THEN 'c:' || array_to_string(
+                 (SELECT array_agg(x ORDER BY x) FROM unnest(components) AS x), ',')
+    ELSE NULL
+END"""
+# 指纹为空 → 行自身 (host, port, scheme) 当组键（保持独立行）；否则实体×指纹
+_ASSET_GROUP_KEY_EXPR = """CASE WHEN b.fp IS NULL
+        THEN 'u:' || b.host || ':' || b.port::text || ':' || b.scheme
+        ELSE b.entity || '|' || b.fp END"""
+# 代表成员：同实体多行时取 host 最短（IP 实体等长 → 最低端口），确定性排序
+_ASSET_REP_ORDER = "length(host) ASC, host ASC, port ASC, scheme ASC"
+
+# 行内 text[] 列（fingerprints/components/engines）的组级去重合并：
+# PG 无真正嵌套数组，array_agg(text[]) 得二维数组、unnest 直接吐标量——
+# 必须在独立 CTE 里以一维 unnest 展平后 GROUP BY 去重，再 JOIN 回分组主查询
+_ARRAY_AGG_CTE = """    {alias}_agg AS (
+        SELECT group_key, array_agg(DISTINCT x ORDER BY x) AS {out}
+        FROM keyed, unnest({column}) AS x
+        WHERE x IS NOT NULL{not_blank}
+        GROUP BY group_key
+    )"""
+
+
+def _asset_lib_base_sql(where_clause: str) -> str:
+    """实体×指纹查重的 base/keyed CTE（列表/计数/统计共用）。
+
+    过滤条件在行级生效（任一成员命中筛选即整组入结果，与漏洞列表同口径）。
+    """
+    return f"""
+        WITH base AS (
+            SELECT al.host, al.port, al.scheme, al.title, al.fingerprints,
+                   al.components, al.category, al.engines,
+                   al.icp_number, al.icp_company, al.icp_province, al.icp_nature,
+                   al.template_count, al.url_count, al.task_count, al.vuln_count,
+                   al.severity_max, al.first_seen_at, al.last_seen_at,
+                   al.icp_checked_at,
+                   CASE WHEN {_HOST_IS_IP} THEN 'ip' ELSE 'domain' END AS entity_type,
+                   {_ASSET_ENTITY_EXPR} AS entity,
+                   {_ASSET_FP_EXPR} AS fp
+            FROM asset_library al
+            {where_clause}
+        ),
+        keyed AS (
+            SELECT b.*, {_ASSET_GROUP_KEY_EXPR} AS group_key
+            FROM base b
+        )
+    """
+
+
 def list_asset_library(cursor: Any, limit: int = 50, offset: int = 0,
                        category: str = "", icp_province: str = "",
                        has_icp: str = "", engine: str = "",
                        vuln_only: bool = False, q: str = "") -> tuple[list[dict], int]:
-    """资产库列表（筛选 + 搜索 + 分页），返回 (items, total)。"""
+    """资产库列表（实体×指纹查重 + 筛选 + 搜索 + 分页），返回 (items, total)。
+
+    合并行的计数口径：漏洞数/模板数/URL数/任务数 = 成员 SUM，严重度按权重
+    取最高；成员明细在 member_hosts / member_ports；host/port/scheme 为代表
+    成员（可进详情页）；total = 逻辑资产组数（与 stats.logical_total 同口径）。
+    """
     if cursor is None:
         return [], 0
 
@@ -249,20 +352,65 @@ def list_asset_library(cursor: Any, limit: int = 50, offset: int = 0,
         params.extend([like, like, like, like, q])
 
     where_clause = ("WHERE " + " AND ".join(where)) if where else ""
-    cols = ", ".join(_ASSET_LIB_COLUMNS)
+    base_sql = _asset_lib_base_sql(where_clause)
 
     cursor.execute(
-        f"SELECT COUNT(*) FROM asset_library {where_clause}", params,
+        base_sql + " SELECT COUNT(DISTINCT group_key) FROM keyed", params,
     )
     total = cursor.fetchone()[0]
 
     cursor.execute(
-        f"SELECT {cols} FROM asset_library {where_clause} "
-        "ORDER BY last_seen_at DESC NULLS LAST, host "
-        "LIMIT %s OFFSET %s",
+        base_sql + f"""
+        , {_ARRAY_AGG_CTE.format(alias="fp", out="fingerprints", column="fingerprints", not_blank=" AND x <> ''")}
+        , {_ARRAY_AGG_CTE.format(alias="comp", out="components", column="components", not_blank="")}
+        , {_ARRAY_AGG_CTE.format(alias="eng", out="engines", column="engines", not_blank="")}
+        , groups AS (
+            SELECT
+                group_key,
+                (array_agg(host ORDER BY {_ASSET_REP_ORDER}))[1] AS host,
+                (array_agg(port ORDER BY {_ASSET_REP_ORDER}))[1] AS port,
+                (array_agg(scheme ORDER BY {_ASSET_REP_ORDER}))[1] AS scheme,
+                MAX(title) AS title,
+                MAX(category) AS category,
+                (array_agg(icp_number ORDER BY icp_number NULLS LAST))[1] AS icp_number,
+                (array_agg(icp_company ORDER BY icp_company NULLS LAST))[1] AS icp_company,
+                (array_agg(icp_province ORDER BY icp_province NULLS LAST))[1] AS icp_province,
+                (array_agg(icp_nature ORDER BY icp_nature NULLS LAST))[1] AS icp_nature,
+                SUM(template_count) AS template_count,
+                SUM(url_count) AS url_count,
+                SUM(task_count) AS task_count,
+                SUM(vuln_count) AS vuln_count,
+                {severity_max_text_expr("severity_max")} AS severity_max,
+                MAX(entity_type) AS entity_type,
+                MAX(entity) AS entity,
+                COUNT(*) AS member_count,
+                (SELECT array_agg(DISTINCT h) FROM unnest(array_agg(host)) AS h) AS member_hosts,
+                (SELECT array_agg(DISTINCT p ORDER BY p)
+                   FROM unnest(array_agg(port)) AS p) AS member_ports,
+                MIN(first_seen_at) AS first_seen_at,
+                MAX(last_seen_at) AS last_seen_at,
+                MAX(icp_checked_at) AS icp_checked_at
+            FROM keyed
+            GROUP BY group_key
+        )
+        SELECT
+            g.host, g.port, g.scheme, g.title,
+            fp.fingerprints, g.category, comp.components, eng.engines,
+            g.icp_number, g.icp_company, g.icp_province, g.icp_nature,
+            g.template_count, g.url_count, g.task_count, g.vuln_count,
+            g.severity_max, g.entity_type, g.entity, g.member_count,
+            g.member_hosts, g.member_ports,
+            g.first_seen_at, g.last_seen_at, g.icp_checked_at
+        FROM groups g
+        LEFT JOIN fp_agg fp ON fp.group_key = g.group_key
+        LEFT JOIN comp_agg comp ON comp.group_key = g.group_key
+        LEFT JOIN eng_agg eng ON eng.group_key = g.group_key
+        ORDER BY g.last_seen_at DESC NULLS LAST, g.host
+        LIMIT %s OFFSET %s
+        """,
         params + [limit, offset],
     )
-    return [_row_to_asset(r) for r in cursor.fetchall()], total
+    return [dict(zip(_ASSET_LIB_GROUPED_COLUMNS, r)) for r in cursor.fetchall()], total
 
 
 def get_asset_library_stats(cursor: Any) -> dict:
@@ -286,6 +434,10 @@ def get_asset_library_stats(cursor: Any) -> dict:
         "category_count": cat_count, "province_count": prov_count,
         "checked_no_icp": checked_no_icp,
     })
+
+    # 逻辑资产数（实体×指纹合并口径，与 list_asset_library 的 total 一致）
+    cursor.execute(_asset_lib_base_sql("") + " SELECT COUNT(DISTINCT group_key) FROM keyed")
+    stats["logical_total"] = cursor.fetchone()[0]
 
     cursor.execute("""
         SELECT category, COUNT(*) AS cnt,

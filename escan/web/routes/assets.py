@@ -83,13 +83,17 @@ def asset_export(
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["主机", "端口", "协议", "标题", "系统类型", "指纹", "来源引擎",
+    writer.writerow(["主机", "端口", "协议", "标题", "实体类型", "实体", "入口数",
+                     "成员主机", "系统类型", "指纹", "组件", "来源引擎",
                      "备案号", "备案主体", "省份", "单位性质",
                      "模板数", "URL数", "漏洞数", "最高危", "首次发现", "最近发现"])
     for row in items:
         writer.writerow([
             row.get("host"), row.get("port"), row.get("scheme"), row.get("title"),
+            row.get("entity_type"), row.get("entity"), row.get("member_count"),
+            " ".join(str(h) for h in (row.get("member_hosts") or [])),
             row.get("category"), ", ".join(row.get("fingerprints") or []),
+            ", ".join(row.get("components") or []),
             ", ".join(row.get("engines") or []),
             row.get("icp_number"), row.get("icp_company"), row.get("icp_province"),
             row.get("icp_nature"),

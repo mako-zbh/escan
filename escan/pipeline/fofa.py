@@ -89,6 +89,7 @@ class FofaAsset:
     title: str | None = None  # 页面标题
     fid: str | None = None   # FOFA 指纹 ID
     icp: str | None = None   # ICP 备案号（官方 API fields 带 icp 时才有）
+    components: list[str] | None = None  # 技术组件指纹（hunter 官方 API 才有；约定升序去重）
     scheme: str = "http"
     query_used: str = ""
 

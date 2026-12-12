@@ -77,6 +77,25 @@ def _use_official_api() -> bool:
     return bool(config.get("HUNTER_API_KEY"))
 
 
+def _parse_hunter_components(raw: object) -> list[str] | None:
+    """Hunter 官方 API 的 component 字段 → 组件名列表（升序去重，无证据返回 None）。
+
+    component 形如 [["组件名", "版本"], ...]；版本不参与指纹——同组件不同版本
+    视为同一指纹（严格查重口径：无确凿差异不判异）。兼容字符串元素与脏数据。
+    """
+    if not raw or not isinstance(raw, (list, tuple)):
+        return None
+    names: set[str] = set()
+    for c in raw:
+        if isinstance(c, str) and c.strip():
+            names.add(c.strip())
+        elif isinstance(c, (list, tuple)) and c and isinstance(c[0], str) and c[0].strip():
+            names.add(c[0].strip())
+    if not names:
+        return None
+    return sorted(names)
+
+
 def _is_hunter_safe_term(term: str) -> bool:
     """检查单个查询 term 的值是否兼容 Hunter 解析器。"""
     return not _HUNTER_UNSAFE_VALUE_RE.search(term)
@@ -218,6 +237,7 @@ def _query_official(query: str, size: int | None = None) -> list[FofaAsset]:
             asset = FofaAsset(
                 url=url, host=host, ip=item.get("ip"), port=port,
                 title=item.get("web_title") or item.get("title"),
+                components=_parse_hunter_components(item.get("component")),
                 icp=(item.get("number") or "").strip() or None,
                 scheme=scheme,
             )

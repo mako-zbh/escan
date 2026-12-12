@@ -134,7 +134,7 @@ export default function AssetLibrary() {
       {/* 统计卡 */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          { label: '资产总数', value: stats?.total, icon: Globe },
+          { label: '资产总数', value: stats?.logical_total ?? stats?.total, icon: Globe },
           { label: '系统类型数', value: stats?.category_count, icon: Boxes },
           { label: '有备案资产', value: stats?.with_icp, icon: BadgeCheck },
           { label: '已查无备案', value: stats?.checked_no_icp, icon: Search },
@@ -354,9 +354,23 @@ export default function AssetLibrary() {
                     </Button>
                   </TableCell>
                   <TableCell>
-                    <Link to={`/assets/${encodeURIComponent(a.host)}/${a.port}`} className="font-mono text-sm hover:underline">
-                      {a.host}
-                    </Link>
+                    <div className="flex items-center gap-1.5">
+                      <Link to={`/assets/${encodeURIComponent(a.host)}/${a.port}`} className="font-mono text-sm hover:underline">
+                        {a.host}
+                      </Link>
+                      {(a.member_count ?? 1) > 1 && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                              {a.member_count} 入口
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-72 break-all font-mono text-[11px]">
+                            {(a.member_hosts ?? []).join(' · ')}
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
+                    </div>
                     {a.title && <p className="max-w-56 truncate text-xs text-muted-foreground">{a.title}</p>}
                   </TableCell>
                   <TableCell className="text-right font-mono">{a.port}</TableCell>

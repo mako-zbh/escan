@@ -465,6 +465,15 @@ WHERE sr.template_id = pt.template_id
   AND pt.severity IS NOT NULL
 """),
 
+(15, "资产指纹列：discovered_assets/asset_library 增加 components（技术组件）", """
+-- 背景：资产按「实体×指纹」查重（同一 IP/主域下，指纹确凿相同才算同一资产），
+-- 而 title 是唯一指纹证据且大量为空。hunter 官方 API 的 component 字段
+-- （技术组件名列表）此前在解析时被丢弃——入库后随新扫描积累真实指纹。
+-- 存量行为 NULL（历史数据指纹补不回来，仅靠 title 生效）。
+ALTER TABLE discovered_assets ADD COLUMN IF NOT EXISTS components TEXT[] DEFAULT NULL;
+ALTER TABLE asset_library ADD COLUMN IF NOT EXISTS components TEXT[] DEFAULT NULL;
+"""),
+
 ]
 
 

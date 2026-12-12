@@ -63,6 +63,7 @@ def _asset_record(asset: Any, engine: str, query_used: str) -> dict:
             "url": asset.url, "host": host, "port": asset.port,
             "scheme": asset.scheme, "query_used": query_used,
             "title": asset.title,
+            "components": asset.components,
             "_dedup_key": asset.dedup_key,
         }
 

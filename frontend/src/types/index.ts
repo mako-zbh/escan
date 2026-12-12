@@ -286,6 +286,13 @@ export interface AssetItem {
   severity_max: string | null;
   first_seen_at: string | null;
   last_seen_at: string | null;
+  // 实体×指纹合并行（列表接口才有；host/port/scheme 为代表成员）
+  entity_type?: 'ip' | 'domain';
+  entity?: string;
+  components?: string[] | null;
+  member_count?: number;
+  member_hosts?: string[];
+  member_ports?: number[];
 }
 
 export interface AssetListResponse {
@@ -302,6 +309,7 @@ export interface AssetBucket {
 
 export interface AssetStatsResponse {
   total: number;
+  logical_total?: number; // 逻辑资产数（实体×指纹合并口径，列表 total 同源）
   with_icp: number;
   with_vuln: number;
   checked_no_icp: number;

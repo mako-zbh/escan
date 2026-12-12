@@ -192,12 +192,18 @@ class TestTrgmMigration:
         assert versions == sorted(versions)
         assert len(set(versions)) == len(versions)
 
-    def test_latest_migration_is_severity_backfill(self):
-        version, desc, sql = MIGRATIONS[-1]
-        assert version == 14  # v13 trgm 之后的 severity 回填
+    def test_v14_severity_backfill(self):
+        version, desc, sql = next(m for m in MIGRATIONS if m[0] == 14)
         assert "severity" in desc
         assert "UPDATE scan_results" in sql
         assert "pt.severity IS NOT NULL" in sql  # 模板无声明的不硬造
+
+    def test_latest_migration_is_v15_components(self):
+        version, desc, sql = MIGRATIONS[-1]
+        assert version == 15  # 资产实体×指纹查重：components 指纹列
+        assert "components" in desc
+        assert "discovered_assets" in sql
+        assert "asset_library" in sql
 
     def test_trgm_migration_v13(self):
         version, desc, sql = next(m for m in MIGRATIONS if m[0] == 13)
