@@ -42,10 +42,16 @@ def _request_fingerprints(data: dict) -> list[str]:
 
 
 def is_generic_fingerprint(fp: str) -> bool:
-    """泛路径指纹（无扩展名、无 query，如 GET:/）：不同漏洞常打同一端点，
-    这类指纹只警告不拦截，防误杀。"""
+    """泛路径指纹：根路径或单段短入口（如 GET:/、GET:/api、GET:/login）。
+
+    不同漏洞常打同一入口，这类指纹只警告不拦截防误杀。带扩展名（.aspx/.php）、
+    带 query、或多段路由路径（/CommMng/Print/GetPrintInfo）都是具体指纹——
+    2026-12-12 实测把无扩展名一律当泛路径会漏掉全部路由式孪生（print 对）。"""
     path = fp.split(":", 1)[1] if ":" in fp else fp
-    return "." not in path and "?" not in path
+    if "." in path or "?" in path:
+        return False
+    rest = path.lstrip("/")
+    return rest == "" or (len(rest) <= 8 and "/" not in rest)
 
 
 def _parse_template_meta(path: Path) -> dict | None:

@@ -71,10 +71,15 @@ class TestFingerprintHelpers:
         assert a["fingerprints"] == ["GET:/Areas/Mobile/Views/WMS/ZWCCX.aspx?truckno=1'"]
 
     def test_generic_fingerprint_detected(self):
+        # 泛路径 = 根/单段短入口：只警告不拦截
         assert is_generic_fingerprint("GET:/")
         assert is_generic_fingerprint("POST:/api")
+        assert is_generic_fingerprint("GET:/login")
+        # 具体指纹：带扩展名 / 带 query / 多段路由路径（print 孪生漏合并的教训）
         assert not is_generic_fingerprint("GET:/a/b.aspx")
         assert not is_generic_fingerprint("GET:/login?user=1")
+        assert not is_generic_fingerprint("POST:/CommMng/Print/GetPrintInfo")
+        assert not is_generic_fingerprint("GET:/user/info")
 
     def test_cve_extracted(self, tmp_path):
         meta = _parse_template_meta(_write(tmp_path, "c.yaml", _CVE_NEW))
