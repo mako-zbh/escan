@@ -134,11 +134,21 @@ def sync_templates(poc_dir: str | None = None, force: bool = False) -> dict:
         # 库内侧从 dedup_index 取（含 method/path 列），批内侧随遍历累积。
         fp_owners: dict[str, list[tuple[str, frozenset[str]]]] = {}
         try:
-            cur.execute("SELECT template_id, method, path FROM dedup_index")
-            for tid, method, dpath in cur.fetchall():
-                if dpath:
-                    key = f"{str(method or 'GET').upper()}:{str(dpath).rstrip('/')}"
-                    fp_owners.setdefault(key, []).append((tid, frozenset()))
+            import json as _json
+
+            # cve_list 必须带上：缺了会把「对方有 CVE、自己无 CVE」的放行情形
+            # 误判成无-CVE 孪生而拦截（2026-12-12 实测误拦 5 个真不同漏洞）
+            cur.execute("SELECT template_id, method, path, cve_list FROM dedup_index")
+            for tid, method, dpath, cves_raw in cur.fetchall():
+                if not dpath:
+                    continue
+                if isinstance(cves_raw, str):
+                    try:
+                        cves_raw = _json.loads(cves_raw)
+                    except Exception:
+                        cves_raw = []
+                key = f"{str(method or 'GET').upper()}:{str(dpath).rstrip('/')}"
+                fp_owners.setdefault(key, []).append((tid, frozenset(cves_raw or [])))
         except Exception as err:  # dedup_index 缺表/为空不阻塞登记
             logger.debug("读取 dedup_index 指纹失败（忽略）: %s", err)
 
