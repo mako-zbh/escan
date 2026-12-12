@@ -262,3 +262,26 @@ context: 三个并行调研 agent 的完整发现：性能与规模 / 代码可�
 ### 有意不做（防复发记录）
 
 keyset 分页（等 N-2 阈值触发）、checkpoint 双写、cli print→logger、前端页面拆分、pre-commit、numpy/pillow/ujson/aiohttp 挪 extras（破坏 uv sync 契约）、前端整页测试套件。理由均已在本档上文。
+
+## 模板孪生 + severity 回归诊断（2026-12-12，用户报告「模板重复、漏洞目标重复」）
+
+### 诊断结论（全部实证）
+
+**A. 模板孪生（用户主诉）**
+- 最新任务（5b9bb3b1）：235 个 URL 中 **155 个被同一漏洞的两个模板各打一次**（66% 行冗余）；列表 64 行里 zwccx/print/海康威视明显成对。
+- 全库普查（容器内解析 990 个 YAML）：**110 组同 method+path 指纹、182 个冗余模板（18%）**。
+- 根因：`sync_templates` 只按 template_id 查重；`DedupIndex` 早有 method+path 指纹但只服务 MD→模板生成链路，`dedup_index` 表在 st 上 0 行（从未同步）。07:22 一笔事务批量登记 100+ dongsheng 模板，变体全数入库。模板文件不入 git（被 ignore），来源是手动放置目录后网页同步。
+- 名字不可靠：print 孪生 name 肉眼相同但逐字节不同（35 vs 39 字符，含不可见差异）——名字不能当合并键。
+
+**B. severity 双重回归（顺带发现）**
+- B1 `nuclei.py:163`：stdout 是 `-j` JSONL（含 severity/protocol/matched-at），落盘只写裸 URL → `sr.severity` 永远 NULL（新任务 390/418 行），列表 critical 全靠老数据回填。
+- B2 `step2.py:153/280` upsert 只带 {id,name} + dao `severity = EXCLUDED.severity` → **每次扫描把已登记的 severity 抹成 NULL**（70 个模板受害，含 20 个 dongsheng）。
+- v14 回填只补启动时存量，新行继续 NULL。
+
+### 修复方案（分层）
+
+1. 登记拦截：sync_templates 加 method+path 指纹查重（批内 + 对库内），重复跳过并计数返回；泛路径（如 GET:/）只警告不拦截。
+2. B1：结果文件改写 JSONL 原始行（insert 已支持 JSONL 解析；旧裸 URL 文件按文本格式回退兼容）。
+3. B2：dao upsert severity 改 `COALESCE(EXCLUDED.severity, poc_templates.severity)`。
+4. 展示兜底：列表合并键 name → 去空白归一化。
+5. 存量清理（需批准）：脚本按指纹分组 → 保留 canonical → `scan_results.template_id` 改指（不丢行）→ 删冗余模板行（级联）→ YAML 移入隔离目录（不删文件）；泛路径组只报告不动；dry-run → 批准 → apply。
