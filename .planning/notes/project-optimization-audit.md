@@ -285,3 +285,33 @@ keyset 分页（等 N-2 阈值触发）、checkpoint 双写、cli print→logger
 3. B2：dao upsert severity 改 `COALESCE(EXCLUDED.severity, poc_templates.severity)`。
 4. 展示兜底：列表合并键 name → 去空白归一化。
 5. 存量清理（需批准）：脚本按指纹分组 → 保留 canonical → `scan_results.template_id` 改指（不丢行）→ 删冗余模板行（级联）→ YAML 移入隔离目录（不删文件）；泛路径组只报告不动；dry-run → 批准 → apply。
+
+## 模板孪生 + severity 整改执行记录（2026-12-12，全部落地并部署验证）
+
+用户问「同一指纹下如果有不同漏洞或者更新的漏洞出现怎么办」→ 闸门升级为 CVE 三档判定（双方无 CVE / 有交集 → 拦截；不相交或一方有 → 放行），另加 force 逃生舱、{{变量}} 路径归泛路径、被拦清单可见。
+
+### 部署与清理结果（st 实测）
+
+| 指标 | 整改前 | 整改后 |
+|---|---|---|
+| 模板总数 | 990（DB 989） | **820**（合并 183 个冗余，删 fofa_queries 伪模板） |
+| 同指纹组 | 110 组 / 182 冗余 | 0 组（剩 5 组确认不同漏洞人工保留） |
+| 漏洞列表行数 | 64 | **49**（孪生全折叠） |
+| scan_results | 418 行（390 行 severity NULL） | 255 行、**NULL=0**（冲突行删、独有行改指，一行不丢；ZWCCX 92 命中全保留） |
+| 模板 severity NULL | 70 | **0**（坏 YAML 正则兜底 + COALESCE 防再抹） |
+| 隔离文件 | — | 168 个 YAML → /app/nuclei-poc-duplicates/（未删除，可人工恢复） |
+
+### 过程中连环挖出并修复的 6 个缺陷（各一提交）
+
+1. `nuclei.py:163` 落盘丢 JSON：`-j` stdout 只写裸 URL → sr.severity/protocol 永远 NULL；改写完整 JSONL 行（旧文件文本格式回退兼容）。
+2. dao upsert `severity = EXCLUDED.severity`：扫描流程 upsert 只带 {id,name} → **每次扫描抹掉已登记 severity**（70 模板受害）；改 COALESCE（severity/tags），api_truncated 改不可回退。
+3. 指纹只读 `requests:` 根键：nuclei 标准是 `http:` → 全部标准模板无指纹（print 对漏合并根因）。
+4. 泛路径判据过宽：无扩展名一律当泛路径 → 路由式路径（/CommMng/Print/GetPrintInfo）孪生全漏；收窄为根/单段短入口。
+5. dedup_index 来源指纹不带 cve_list + 参数化路径（GET:/{{filepath}}）配对误判 → 误拦真不同漏洞；补读 cve_list、{{变量}} 路径归泛路径。
+6. 坏 YAML（safe_load 失败，14 个文件未转义引号）severity/指纹全空 → 正则兜底；fofa_queries.yaml 数据文件不再登记为伪模板。
+
+### 残留与说明
+
+- 5 组「同路径疑似不同漏洞」人工保留（wordpress admin-ajax ×4、phpbb/一起云、pt3upd 穿越/注入、dataease/datagear、easycvr 双 info-leak）——CVE 判定判定不相交，合并需人工逐个确认。
+- 本地仓库 nuclei-poc/ 仍有孪生文件副本（git-ignore，不影响 st）；如本地也需清理可跑同款脚本（本地库独立）。
+- 列表展示名取组内最新模板名（array_agg 代表），合并键为去空白归一化名 + 主域 + 备案号。
