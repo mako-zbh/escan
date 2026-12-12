@@ -16,7 +16,7 @@ from ..utils.network import extract_tags_from_yaml, extract_yaml_id
 logger = get_logger("pipeline.template_sync")
 
 
-def _request_fingerprints(data: dict) -> list[str]:
+def _request_fingerprints(data: dict, text: str = "") -> list[str]:
     """模板全部请求的 (method, 归一化路径) 指纹。
 
     路径归一化：剥 {{BaseURL}} 前缀与首尾引号/空白、去尾斜杠；query 保留
@@ -38,6 +38,14 @@ def _request_fingerprints(data: dict) -> list[str]:
             path = path.replace("{{BaseURL}}", "").rstrip("/")
             if path:
                 fps.append(f"{method}:{path}")
+    if not fps and text:
+        # YAML 解析失败的兜底：正则直接扫 method/路径块（宽容度对齐 nuclei）
+        import re as _re
+
+        for block in _re.finditer(r"-\s*method:\s*(\S+)(.*?)(?=\n\s*-\s*method:|\Z)", text, _re.S):
+            pm = _re.search(r"\{\{BaseURL\}\}([^\"'\s]+)", block.group(2))
+            if pm:
+                fps.append(f"{block.group(1).upper()}:{pm.group(1)}")
     return sorted(set(fps))
 
 
@@ -91,6 +99,13 @@ def _parse_template_meta(path: Path) -> dict | None:
         tags = ",".join(str(t) for t in tags)
     import re as _re
 
+    if severity is None:
+        # YAML 解析失败（手写文件常见未转义引号）时的正则兜底：nuclei 自己的
+        # 解析器宽容照样能扫，登记侧却拿不到 severity → 列表严重度永远为空
+        m = _re.search(r"^\s*severity:\s*['\"]?(\w+)", text, _re.MULTILINE)
+        if m:
+            severity = m.group(1)
+
     # nuclei 模板 id 里 CVE 常为小写（xxx-cve-2026-12345），大小写不敏感提取并归一化大写
     cve_list = sorted({m.upper() for m in _re.findall(r"CVE-\d{4}-\d{4,}", str(text), _re.IGNORECASE)})
     return {
@@ -99,7 +114,7 @@ def _parse_template_meta(path: Path) -> dict | None:
         "severity": severity,
         "tags": tags,
         "file": str(path),
-        "fingerprints": _request_fingerprints(data),
+        "fingerprints": _request_fingerprints(data, text),
         "cve_list": cve_list,
     }
 
@@ -161,6 +176,9 @@ def sync_templates(poc_dir: str | None = None, force: bool = False) -> dict:
         warned: list[dict] = []
         for path in files:
             total += 1
+            if path.stem == "fofa_queries":
+                skipped += 1  # 数据文件（FOFA 语句库），不是模板
+                continue
             meta = _parse_template_meta(path)
             if meta is None:
                 skipped += 1

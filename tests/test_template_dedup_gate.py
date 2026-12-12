@@ -101,6 +101,24 @@ class TestFingerprintHelpers:
         meta = _parse_template_meta(_write(tmp_path, "h.yaml", yaml_http))
         assert meta["fingerprints"] == ["POST:/CommMng/Print/GetPrintInfo"]
 
+    def test_broken_yaml_regex_fallback(self, tmp_path):
+        """safe_load 失败（未转义引号）时 severity/指纹走正则兜底——
+        nuclei 宽容解析照样扫描，登记侧不能因此全空（实测 14 个模板受害）。"""
+        broken = textwrap.dedent("""\
+            id: foo-broken-yaml
+            info:
+              name: 手写坏引号模板
+              severity: high
+              description: "含"未转义"引号的描述
+            requests:
+              - method: GET
+                path:
+                  - "{{BaseURL}}/some/path.aspx?id=1"
+        """)
+        meta = _parse_template_meta(_write(tmp_path, "b.yaml", broken))
+        assert meta["severity"] == "high"
+        assert meta["fingerprints"] == ["GET:/some/path.aspx?id=1"]
+
 
 class TestSyncTemplatesGate:
     """sync_templates 指纹闸门：孪生拦截、不同 CVE 放行、force 放行。"""
